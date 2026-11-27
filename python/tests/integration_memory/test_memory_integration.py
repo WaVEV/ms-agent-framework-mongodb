@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Awaitable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from agent_framework import Embedding, GeneratedEmbeddings, Message
+from agent_framework import AgentSession, Embedding, GeneratedEmbeddings, Message, SessionContext
 from pymongo import AsyncMongoClient
 
 from agent_framework_mongodb import MongoDBMemoryContextProvider
@@ -86,6 +88,24 @@ async def test_memory_storage_retrieval_and_targeted_cleanup(
         await provider.ensure_vector_search_index(wait_until_ready=True, timeout=120)
         results = await provider.search("blue", exact=True, max_results=10)
         assert [message.text for message in results] == ["Remember that blue is preferred."]
+
+        stored = await client[database_name][collection_name].find_one({"message_id": "fixture-1"})
+        assert stored is not None
+        created_at = stored["created_at"]
+        assert isinstance(created_at, datetime)
+        context = SessionContext(input_messages=[Message("user", ["Do I like blue?"])])
+        await provider.before_run(agent=object(), session=AgentSession(), context=context, state={})
+        (quoted,) = context.context_messages[provider.source_id]
+        assert quoted.role == "user"
+        assert quoted.additional_properties["_attribution"]["origin_session_ids"] == ["session-a"]
+        assert json.loads(quoted.text.rsplit("\n", 1)[1]) == [
+            {
+                "source_session": "session-a",
+                "stored_at": created_at.replace(tzinfo=UTC).isoformat(),
+                "original_role": "user",
+                "quoted_text": "Remember that blue is preferred.",
+            }
+        ]
         assert await provider.clear_session("session-a") == 1
         assert await other_tenant_provider.clear_session("session-b") == 1
     finally:
