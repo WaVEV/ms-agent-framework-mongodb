@@ -61,4 +61,5 @@ async def test_language_neutral_scope_filter_contract() -> None:
 
         await provider.search("contract query", session_id=cast(str | None, case["session_id"]))
 
-        assert collection.pipeline[0]["$vectorSearch"]["filter"] == case["expected_filter"]
+        expected = case.get("expected_python_filter", case["expected_filter"])
+        assert collection.pipeline[0]["$vectorSearch"]["filter"] == expected

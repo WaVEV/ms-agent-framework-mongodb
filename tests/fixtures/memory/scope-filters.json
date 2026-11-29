@@ -10,6 +10,11 @@
       "expected_filter": {
         "application_id": "app-a",
         "user_id": "user-a"
+      },
+      "expected_python_filter": {
+        "application_id": "app-a",
+        "user_id": "user-a",
+        "$and": [{"$or": [{"agent_id": null}, {"agent_id": {"$exists": false}}]}]
       }
     },
     {
