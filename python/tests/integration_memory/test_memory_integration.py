@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Awaitable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -94,3 +95,111 @@ async def test_memory_storage_retrieval_and_targeted_cleanup(
         await provider.close()
         await other_tenant_provider.close()
         await client.close()
+
+
+async def test_exact_memory_scope_preserves_existing_sparse_documents(
+    mongodb_settings: tuple[str, str],
+) -> None:
+    uri, database_name = mongodb_settings
+    collection_name = f"af_memory_test_{uuid.uuid4().hex}"
+    async with AsyncMongoClient[dict[str, Any]](uri) as client:
+        collection = client[database_name][collection_name]
+        app = MongoDBMemoryContextProvider(
+            IntegrationEmbeddingGenerator(),
+            collection=collection,
+            vector_dimensions=3,
+            application_id="app",
+        )
+        user = MongoDBMemoryContextProvider(
+            IntegrationEmbeddingGenerator(),
+            collection=collection,
+            vector_dimensions=3,
+            application_id="app",
+            user_id="user-a",
+        )
+        user_without_app = MongoDBMemoryContextProvider(
+            IntegrationEmbeddingGenerator(),
+            collection=collection,
+            vector_dimensions=3,
+            user_id="user-a",
+        )
+        scopes = {
+            "shared-a": {"application_id": "app", "session_id": "session-a"},
+            "shared-b": {"application_id": "app", "session_id": "session-b", "user_id": None},
+            "shared-null": {"application_id": "app", "agent_id": None, "user_id": None},
+            "user-a": {"application_id": "app", "user_id": "user-a"},
+            "user-a-session-b": {
+                "application_id": "app",
+                "agent_id": None,
+                "user_id": "user-a",
+                "session_id": "session-b",
+            },
+            "user-b": {"application_id": "app", "user_id": "user-b"},
+            "agent": {"application_id": "app", "agent_id": "agent-a"},
+            "user-agent": {"application_id": "app", "agent_id": "agent-a", "user_id": "user-a"},
+            "user-other-app": {"application_id": "other", "user_id": "user-a"},
+            "user-no-app": {"user_id": "user-a"},
+            "user-null-app": {"application_id": None, "user_id": "user-a"},
+        }
+        try:
+            created_at = datetime.now(UTC)
+            await collection.insert_many(
+                [
+                    {
+                        "_id": memory_id,
+                        "role": "user",
+                        "content": memory_id,
+                        "created_at": created_at,
+                        "session_id": "session-a",
+                        app.vector_field: [1.0, 0.0, 0.0],
+                        **scope,
+                    }
+                    for memory_id, scope in scopes.items()
+                ]
+            )
+            await app.ensure_vector_search_index(wait_until_ready=True, timeout=120)
+
+            for exact in (False, True):
+                assert {m.text for m in await app.search("blue", exact=exact)} == {
+                    "shared-a",
+                    "shared-b",
+                    "shared-null",
+                }
+                assert {m.text for m in await user.search("blue", exact=exact)} == {
+                    "user-a",
+                    "user-a-session-b",
+                }
+                assert {m.text for m in await user_without_app.search("blue", exact=exact)} == {
+                    "user-no-app",
+                    "user-null-app",
+                }
+            assert {m.text for m in await app.search("blue", session_id="session-a")} == {
+                "shared-a",
+                "shared-null",
+            }
+
+            assert {item.memory_id for item in (await app.list_metadata()).items} == {
+                "shared-a",
+                "shared-b",
+                "shared-null",
+            }
+            assert [
+                item.memory_id for item in (await user.list_metadata(session_id="session-a")).items
+            ] == ["user-a"]
+            assert await app.delete_memory("user-a") == 0
+            assert await app.clear_session("session-a") == 2
+            assert await app.clear_session("session-a") == 0
+            assert await app.delete_memory("shared-b") == 1
+            assert await user.clear_user() == 2
+            assert await user.clear_user() == 0
+
+            remaining = await collection.distinct("_id")
+            assert set(remaining) == scopes.keys() - {
+                "shared-a",
+                "shared-b",
+                "shared-null",
+                "user-a",
+                "user-a-session-b",
+            }
+        finally:
+            await collection.drop()

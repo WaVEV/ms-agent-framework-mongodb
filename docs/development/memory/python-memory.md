@@ -18,10 +18,17 @@ or a URI used to create a provider-owned client. Construction performs no
 network, embedding, or index operation. `close()` is idempotent and closes only
 the provider-created client.
 
-At least one of `application_id`, `agent_id`, or `user_id` is required. These
-immutable constructor scopes are applied inside every `$vectorSearch.filter`
-and every lifecycle query. Search crosses sessions by default; passing
-`session_id` adds an in-stage session filter. `max_results` is bounded to 100
+At least one of `application_id`, `agent_id`, or `user_id` is required. Each
+dimension matches exactly in the `$vectorSearch` prefilter and in lifecycle
+queries. A configured ID must match the stored value. An omitted dimension
+matches documents where the field is absent or explicitly `null`. For example,
+a provider with only `application_id` matches memories for that application
+whose `agent_id` and `user_id` are each absent or `null`.
+Construction logs a warning when `user_id` is omitted. In a multi-user app,
+configure the authenticated user's ID for private memory.
+
+Search crosses sessions by default within the exact scope. Passing `session_id`
+adds an in-stage session filter. `max_results` is bounded to 100
 and `num_candidates` to 10,000. Optional positive `retrieval_timeout` and
 `persistence_timeout` values bound their complete embedding/database operation
 and raise `MongoDBTimeoutError` at direct API boundaries.
@@ -120,7 +127,8 @@ visible to applications requiring transactional durability.
 - `delete_memory(id)` requires the configured authorization scope in addition
   to `_id`.
 - `clear_session(session_id)` combines session and configured scope.
-- `clear_user()` requires a configured user and retains application/agent scope.
+- `clear_user()` requires `user_id` and at least one of `application_id` or
+  `agent_id`. It clears all sessions within that exact scope.
 - `list_metadata()` uses bounded (maximum 100) `_id` keyset pagination and
   projects no content or embeddings.
 
@@ -158,9 +166,10 @@ The language-neutral scope fixture under
 Python contract test.
 
 Credentialed `python/tests/integration_memory/test_memory_integration.py`
-creates a uniquely prefixed collection, explicitly provisions and waits for
-the index, exercises ENN storage/retrieval/deletion, proves an equally relevant
-cross-tenant memory is excluded, and targets only that collection in `finally`.
+creates uniquely prefixed collections and explicitly provisions and waits for
+their vector indexes. Tests cover ANN and ENN recall of existing documents with
+absent or `null` scope fields, scoped metadata, and targeted deletion. Cleanup drops
+only the generated collections.
 It skips unless `MONGODB_URI` and
 `MONGODB_DATABASE` are set.
 
