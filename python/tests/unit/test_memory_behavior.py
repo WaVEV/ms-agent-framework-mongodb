@@ -155,13 +155,23 @@ class FakeCollection:
         self.deleted_filter = query
         return Result(deleted_count=2)
 
-    def find(self, query: dict[str, Any], projection: dict[str, Any]) -> FakeCursor:
+    def find(
+        self,
+        query: dict[str, Any],
+        projection: dict[str, Any],
+        *,
+        sort: list[tuple[str, int]] | None = None,
+        limit: int = 0,
+    ) -> FakeCursor:
         if isinstance(query.get("_id"), dict) and "$in" in query["_id"]:
             self.replay_filter = query
             return FakeCursor(self.replay_documents)
         self.find_filter = query
         self.find_projection = projection
-        return FakeCursor(self.metadata_documents)
+        cursor = FakeCursor(self.metadata_documents)
+        if sort is not None:
+            cursor.sort(*sort[0])
+        return cursor.limit(limit)
 
     async def list_search_indexes(self, *, name: str) -> FakeCursor:
         del name

@@ -475,9 +475,11 @@ class MongoDBCheckpointStorage(CheckpointStorage):
 
     async def _find_many(self, query: MongoDocument, limit: int) -> list[MongoDocument]:
         try:
-            cursor = self.collection.find(query)
-            cursor = cursor.sort([("sequence", ASCENDING), ("checkpoint_id", ASCENDING)])
-            cursor = cursor.limit(limit)
+            cursor = self.collection.find(
+                query,
+                sort=[("sequence", ASCENDING), ("checkpoint_id", ASCENDING)],
+                limit=limit,
+            )
             documents = await cursor.to_list(length=limit)
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "retrieval") from exc

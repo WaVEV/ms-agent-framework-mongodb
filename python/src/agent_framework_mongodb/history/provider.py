@@ -271,10 +271,10 @@ class MongoDBHistoryProvider(HistoryProvider):
             query["created_at"] = {
                 "$gte": datetime.now(timezone.utc) - self.options.max_age,
             }
-        cursor = (
-            self.collection.find(query)
-            .sort("sequence", DESCENDING)
-            .limit(self.options.max_messages)
+        cursor = self.collection.find(
+            query,
+            sort=[("sequence", DESCENDING)],
+            limit=self.options.max_messages,
         )
         documents = await cursor.to_list(length=self.options.max_messages)
         documents.reverse()

@@ -183,14 +183,15 @@ class FakeCollection:
             }
         return result
 
-    def find(self, query: dict[str, Any]) -> FakeCursor:
+    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> FakeCursor:
         if self.fail_reads:
             raise ConnectionFailure("private-host.invalid")
         self.find_calls += 1
-        return FakeCursor(
+        cursor = FakeCursor(
             [copy.deepcopy(item) for item in self.documents if matches_query(item, query)],
             cancel=self.find_calls == self.cancel_list_call,
         )
+        return cursor.sort(sort).limit(limit)
 
     async def find_one_and_update(
         self,

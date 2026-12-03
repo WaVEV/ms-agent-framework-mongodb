@@ -562,10 +562,13 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "expires_at": 1,
         }
         try:
-            find_cursor = self.collection.find(query, projection)
-            documents = (
-                await find_cursor.sort("_id", ASCENDING).limit(size + 1).to_list(length=size + 1)
+            find_cursor = self.collection.find(
+                query,
+                projection,
+                sort=[("_id", ASCENDING)],
+                limit=size + 1,
             )
+            documents = await find_cursor.to_list(length=size + 1)
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
