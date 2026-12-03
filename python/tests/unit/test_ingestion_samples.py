@@ -20,31 +20,11 @@ from samples.ingestion_helpers import (
 
 
 class SourceCursor:
-    def __init__(
-        self,
-        documents: list[dict[str, Any]],
-        collations: list[Collation] | None = None,
-    ) -> None:
+    def __init__(self, documents: list[dict[str, Any]]) -> None:
         self._documents = documents
-        self._limit = len(documents)
-        self._collations = collations
-
-    def sort(self, field: str, direction: int) -> SourceCursor:
-        self._documents.sort(key=lambda document: document[field], reverse=direction < 0)
-        return self
-
-    def limit(self, limit: int) -> SourceCursor:
-        self._limit = limit
-        return self
-
-    def collation(self, collation: Collation) -> SourceCursor:
-        if self._collations is not None:
-            self._collations.append(collation)
-        return self
 
     async def to_list(self, *, length: int | None) -> list[dict[str, Any]]:
-        limit = self._limit if length is None else min(length, self._limit)
-        return self._documents[:limit]
+        return self._documents[:length]
 
 
 class SourceCollection:
@@ -54,8 +34,17 @@ class SourceCollection:
         self.collations: list[Collation] = []
         self.aggregate_collations: list[Collation] = []
 
-    def find(self, query: dict[str, Any], projection: dict[str, int]) -> SourceCursor:
+    def find(
+        self,
+        query: dict[str, Any],
+        projection: dict[str, int],
+        *,
+        collation: Collation,
+        sort: list[tuple[str, int]],
+        limit: int,
+    ) -> SourceCursor:
         self.reads.append((query, projection))
+        self.collations.append(collation)
         bounds = query["source_key"]
         documents = [
             dict(document)
@@ -64,7 +53,9 @@ class SourceCollection:
             and document["source_key"] < bounds["$lt"]
             and document["source_key"] > bounds.get("$gt", "")
         ]
-        return SourceCursor(documents, self.collations)
+        field, direction = sort[0]
+        documents.sort(key=lambda document: document[field], reverse=direction < 0)
+        return SourceCursor(documents[:limit])
 
     async def aggregate(
         self,
