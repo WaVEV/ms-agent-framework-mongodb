@@ -12,7 +12,7 @@ import logging
 import pickle  # nosec B403 -- restricted unpickling of authorized checkpoint storage
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, fields, is_dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as datetime_time
 from decimal import Decimal
 from enum import Enum
@@ -265,7 +265,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
                 "The checkpoint ID already exists with a different payload."
             )
 
-        now = _to_bson_utc_milliseconds(datetime.now(timezone.utc))
+        now = _to_bson_utc_milliseconds(datetime.now(UTC))
         expires_at = (
             _to_bson_utc_milliseconds(now + self.options.ttl)
             if self.options.ttl is not None
@@ -475,9 +475,11 @@ class MongoDBCheckpointStorage(CheckpointStorage):
 
     async def _find_many(self, query: MongoDocument, limit: int) -> list[MongoDocument]:
         try:
-            cursor = self.collection.find(query)
-            cursor = cursor.sort([("sequence", ASCENDING), ("checkpoint_id", ASCENDING)])
-            cursor = cursor.limit(limit)
+            cursor = self.collection.find(
+                query,
+                sort=[("sequence", ASCENDING), ("checkpoint_id", ASCENDING)],
+                limit=limit,
+            )
             documents = await cursor.to_list(length=limit)
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "retrieval") from exc
@@ -1288,7 +1290,7 @@ def _validate_versions(document: Mapping[str, Any]) -> None:
 
 
 def _to_bson_utc_milliseconds(value: datetime) -> datetime:
-    normalized = value.astimezone(timezone.utc)
+    normalized = value.astimezone(UTC)
     return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
 
 

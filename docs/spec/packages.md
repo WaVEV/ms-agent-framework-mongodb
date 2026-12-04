@@ -6,8 +6,7 @@
 
 - Distribution name: `agent-framework-mongodb`.
 - Import root: `agent_framework_mongodb`.
-- Minimum Python version: match the currently supported Microsoft Agent Framework floor; the source prototype uses
-  Python >=3.10.
+- Minimum Python version is 3.11, matching the current Microsoft Agent Framework floor.
 - Primary dependencies:
   - `agent-framework-core`
   - `pymongo`

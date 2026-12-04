@@ -22,7 +22,8 @@ not authorize publication.
 
 ## Credential-free gates
 
-- [ ] Python 3.10 tests and configured coverage pass.
+- [ ] Python 3.14 tests, configured coverage, and `pydoc` pass.
+- [ ] The exact wheel passes tests and the public API smoke check on Python 3.11.
 - [ ] Ruff format/check, MyPy, and Pyright pass.
 - [ ] Exact minimum and newest-allowed dependencies resolve and pass constructor
   smoke; retained `pip freeze` output records versions.

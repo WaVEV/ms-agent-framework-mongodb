@@ -47,12 +47,13 @@ def test_vulnerability_scan_audits_clean_installed_environment_read_only() -> No
 
     assert "  pull_request:" in workflow
     assert "  schedule:" in workflow
+    assert 'python-version: "3.14"' in workflow
     assert re.search(r'PIP_AUDIT_VERSION: "2\.10\.1"', workflow)
     assert "python -m venv .audit-venv" in workflow
     assert "pip install --quiet ." in workflow
     assert "pip uninstall --yes --quiet agent-framework-mongodb setuptools" in workflow
     assert "pip uninstall --yes --quiet pip" in workflow
-    assert "pip-audit --path .audit-venv/lib/python3.10/site-packages" in workflow
+    assert "pip-audit --path .audit-venv/lib/python3.14/site-packages" in workflow
     assert ".github/workflows/python-vulnerability-scan.yml" in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "security-events: write" not in workflow
@@ -76,9 +77,12 @@ def test_python_quality_verifies_release_artifacts_and_dependency_endpoints() ->
     assert "python -m twine check dist/*\n" not in workflow
     assert "scripts/smoke_public_api.py" in workflow
     assert "python -m pydoc agent_framework_mongodb" in workflow
-    assert "agent-framework-core==1.13.0" in workflow
-    assert "pymongo==4.13.0" in workflow
-    assert "--upgrade-strategy eager" in workflow
+    assert "python3.11 -m venv .minimum-python-wheel" in workflow
+    assert ".minimum-python-wheel/bin/python -m pytest -q" in workflow
+    assert "scripts/ci_requirements.py --minimum-runtime" in workflow
+    assert '--constraint "$RUNNER_TEMP/runtime-minimum.txt"' in workflow
+    assert ".minimum-python-wheel/bin/python -m pip check" in workflow
+    assert "scripts/ci_requirements.py --dev packaging build twine" in workflow
     assert "--format cyclonedx-json" in workflow
     assert "version-readiness:" in workflow
     assert "refs/heads/build/python-packaging-release" in workflow
@@ -133,6 +137,8 @@ def test_python_release_creates_main_reachable_tag_and_requires_explicit_publish
     )
     assert ".release-smoke-wheel" in workflow
     assert ".release-smoke-sdist" in workflow
+    assert "python3.11 -m venv .minimum-python-wheel" in workflow
+    assert 'test "$MINIMUM_PYTHON_OUTCOME" = success' in workflow
     assert workflow.count("scripts/smoke_public_api.py") >= 4
     assert "verify-published:" in workflow
     published = workflow.split("  verify-published:", 1)[1]
@@ -148,7 +154,7 @@ def test_python_release_creates_main_reachable_tag_and_requires_explicit_publish
     assert "github-release:" in workflow
     assert 'gh release create "$RELEASE_TAG"' in workflow
     assert "steps.attest.outputs.bundle-path" in workflow
-    assert "uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d" in workflow
+    assert "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" in workflow
     assert "predicate-type: https://slsa.dev/provenance/v1" in workflow
     assert "predicate-path: dist/release-provenance-predicate.json" in workflow
     assert "RELEASE_SHA: ${{ needs.tag.outputs.sha }}" in workflow
@@ -179,17 +185,22 @@ def test_common_workflow_actions_are_pinned_to_their_reviewed_repositories() -> 
         "actions/checkout": {
             "11d5960a326750d5838078e36cf38b85af677262",
             "08c6903cd8c0fde910a37f88322edcfb5dd907a8",
+            "3d3c42e5aac5ba805825da76410c181273ba90b1",
         },
         "actions/upload-artifact": {
             "ea165f8d65b6e75b540449e92b4886f43607fa02",
             "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         },
         "actions/download-artifact": {
             "d3f86a106a0bac45b974a628896c90dbdf5c8093",
             "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+            "9000827ccba6bdab643e8b6fd33ac0654aef8333",
         },
-        "github/codeql-action/init": {"c4dd10e44af883a891fe31ced449bcb4a6728b9b"},
-        "github/codeql-action/analyze": {"c4dd10e44af883a891fe31ced449bcb4a6728b9b"},
+        "actions/setup-python": {"6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"},
+        "actions/dependency-review-action": {"a1d282b36b6f3519aa1f3fc636f609c47dddb294"},
+        "github/codeql-action/init": {"9b3254085494b55a0f7c4c2b3d2d52cc712ce370"},
+        "github/codeql-action/analyze": {"9b3254085494b55a0f7c4c2b3d2d52cc712ce370"},
     }
     for path in _WORKFLOWS.glob("*.yml"):
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -213,17 +224,20 @@ def test_python_release_actions_are_pinned_to_reviewed_commits() -> None:
         for line in action_lines:
             reference = line.rsplit("@", 1)[1].split()[0]
             assert re.fullmatch(r"[0-9a-f]{40}", reference), line
-        assert "# actions/checkout v4" in workflow
-        assert "# actions/setup-python v5" in workflow
+        assert "# actions/checkout v7" in workflow
+        assert "# actions/setup-python v7" in workflow
 
 
 def test_framework_compatibility_workflow_is_dynamic_and_reports_every_row() -> None:
     workflow = _workflow("python-agent-framework-compatibility.yml")
 
+    assert workflow.count('python-version: "3.14"') == 2
     assert "pypi.org/pypi/agent-framework-core/json" not in workflow
     assert "scripts/resolve_framework_versions.py" in workflow
     assert "--include-preview" in workflow
     assert "--exact" in workflow
+    assert "--minimum" in workflow
+    assert "matrix.constraints" in workflow
     assert "schedule:" in workflow
     assert "fromJSON(needs.resolve.outputs.matrix)" in workflow
     assert "scripts/run_framework_compatibility.py" in workflow

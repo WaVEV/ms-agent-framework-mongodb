@@ -176,7 +176,7 @@ class MongoDBRAGProvider:
                 self._search(query, options=options),
                 timeout=self.retrieval_timeout,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB RAG retrieval deadline exceeded.") from exc
 
     async def _search(

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, SupportsIndex, cast
@@ -183,14 +183,15 @@ class FakeCollection:
             }
         return result
 
-    def find(self, query: dict[str, Any]) -> FakeCursor:
+    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> FakeCursor:
         if self.fail_reads:
             raise ConnectionFailure("private-host.invalid")
         self.find_calls += 1
-        return FakeCursor(
+        cursor = FakeCursor(
             [copy.deepcopy(item) for item in self.documents if matches_query(item, query)],
             cancel=self.find_calls == self.cancel_list_call,
         )
+        return cursor.sort(sort).limit(limit)
 
     async def find_one_and_update(
         self,
@@ -1062,7 +1063,7 @@ async def test_expiration_can_leave_documented_lineage_gaps() -> None:
     parent_document = next(
         item for item in checkpoint_documents(collection) if item["checkpoint_id"] == "parent"
     )
-    assert cast(datetime, parent_document["expires_at"]).tzinfo is timezone.utc
+    assert cast(datetime, parent_document["expires_at"]).tzinfo is UTC
     assert counter["expires_at"] == checkpoint_documents(collection)[-1]["expires_at"]
 
     collection.documents.remove(parent_document)
