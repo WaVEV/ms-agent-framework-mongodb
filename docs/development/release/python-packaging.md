@@ -109,8 +109,8 @@ unadvertised until a named owner records real-deployment evidence.
 | --- | --- | --- | --- |
 | Python | `>=3.11` | complete local gate ran on CPython 3.10.4 | Python 3.14 quality and documentation checks and Python 3.11 wheel tests required on the reviewed tag |
 | Agent Framework Core | `>=1.19.0,<2` | latest/previous stable resolved at workflow runtime; manual preview/exact modes | retained compatibility workflow required on reviewed tag |
-| PyMongo | `>=4.18.1,<5` | constructor smoke covered 4.13.0 and 4.17.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
-| OpenTelemetry API | `>=1.39,<2` | constructor smoke covered 1.39.0 and 1.44.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
+| PyMongo | `>=4.18.3,<5` | constructor smoke covered 4.13.0 and 4.17.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
+| OpenTelemetry API | `>=1.45.2,<2` | constructor smoke covered 1.39.0 and 1.44.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
 | Vector ANN / ENN | pre-created MongoDB Vector Search index | no credentialed deployment evidence recorded | unsupported for publication |
 | Full-text | pre-created MongoDB Search index | no credentialed deployment evidence recorded | unsupported for publication |
 | Hybrid RRF | MongoDB 8.0+ with Search, Vector Search, and native `$rankFusion` | no credentialed deployment evidence recorded | unsupported for publication |

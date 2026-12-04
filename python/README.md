@@ -33,7 +33,7 @@ variable and protected-environment approval.
 
 Do not install an unverified registry project with this name. The package
 requires Python 3.11 or later, Agent Framework Core 1.19.0 or later (but below
-2.0), PyMongo 4.18.1 or later (but below 5.0), and OpenTelemetry API 1.39 or later
+2.0), PyMongo 4.18.3 or later (but below 5.0), and OpenTelemetry API 1.45.2 or later
 (but below 2.0). Only versions recorded in the
 [compatibility evidence](../docs/development/release/python-packaging.md) are
 release-tested.
