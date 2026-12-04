@@ -38,13 +38,16 @@ updates:
       time: "08:00"
       timezone: "Etc/UTC"
     open-pull-requests-limit: 10
+    # Scheduled CI covers newer runtime releases within the manifest's supported ranges.
+    # Version-only ignores leave security updates enabled.
+    ignore:
+      - dependency-name: "agent-framework-core"
+        update-types: ["version-update:semver-patch", "version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "pymongo"
+        update-types: ["version-update:semver-patch", "version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "opentelemetry-api"
+        update-types: ["version-update:semver-patch", "version-update:semver-minor", "version-update:semver-major"]
     groups:
-      agent-framework:
-        patterns:
-          - "agent-framework-*"
-      mongodb:
-        patterns:
-          - "pymongo"
       python-quality:
         dependency-type: "development"
         patterns:

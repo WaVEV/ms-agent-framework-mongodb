@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import TracebackType
 from typing import Any, ClassVar, cast
 
@@ -190,7 +190,7 @@ class MongoDBSessionStore(SessionStore):
         scope = self._scope(session_id)
         payload = _serialize(session)
         payload_hash = _canonical_hash(payload)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         effective_expiry = self._expiration(expires_at, now)
         document: MongoDocument = {
             **scope,
@@ -248,7 +248,7 @@ class MongoDBSessionStore(SessionStore):
                 f"Session {session_id!r} does not exist at expected version {expected_version}."
             )
         _validate_versions(existing)
-        effective_expiry = self._expiration(expires_at, datetime.now(timezone.utc))
+        effective_expiry = self._expiration(expires_at, datetime.now(UTC))
         existing_version = _document_version(existing)
         if existing_version != expected_version:
             if existing_version == expected_version + 1 and _same_snapshot(
@@ -261,7 +261,7 @@ class MongoDBSessionStore(SessionStore):
             raise MongoDBConcurrencyError(
                 f"Session {session_id!r} is not at expected version {expected_version}."
             )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         replacement: MongoDocument = {
             **scope,
             "schema_version": self.SCHEMA_VERSION,
@@ -544,12 +544,12 @@ def _stored_expiration(document: MongoDocument) -> datetime | None:
             "Stored Session Store expires_at is invalid; migrate the authorized snapshot."
         )
     if value.tzinfo is None or value.utcoffset() is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     return _to_bson_utc_milliseconds(value)
 
 
 def _to_bson_utc_milliseconds(value: datetime) -> datetime:
-    normalized = value.astimezone(timezone.utc)
+    normalized = value.astimezone(UTC)
     return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
 
 

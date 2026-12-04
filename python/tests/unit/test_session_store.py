@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -338,7 +338,7 @@ async def test_expiration_is_utc_and_versions_are_migration_gated() -> None:
     explicit_expiry = datetime(2030, 1, 2, 3, 4, tzinfo=timezone(timedelta(hours=-5)))
 
     await store.create("store-key", AgentSession(), expires_at=explicit_expiry)
-    assert collection.documents[0]["expires_at"] == datetime(2030, 1, 2, 8, 4, tzinfo=timezone.utc)
+    assert collection.documents[0]["expires_at"] == datetime(2030, 1, 2, 8, 4, tzinfo=UTC)
 
     collection.documents[0]["schema_version"] = 999
     with pytest.raises(MongoDBMappingError, match="migrate"):
@@ -365,7 +365,7 @@ async def test_create_retry_normalizes_expiration_to_bson_utc_milliseconds() -> 
         123456,
         tzinfo=timezone(timedelta(hours=-5)),
     )
-    expected = datetime(2030, 1, 2, 8, 4, 5, 123000, tzinfo=timezone.utc)
+    expected = datetime(2030, 1, 2, 8, 4, 5, 123000, tzinfo=UTC)
     session = AgentSession()
     await store.create("store-key", session, expires_at=expires_at)
     assert collection.documents[0]["expires_at"] == expected
@@ -379,7 +379,7 @@ async def test_create_retry_normalizes_expiration_to_bson_utc_milliseconds() -> 
     assert restored is not None
     assert restored.expires_at == expected
     assert restored.expires_at is not None
-    assert restored.expires_at.tzinfo is timezone.utc
+    assert restored.expires_at.tzinfo is UTC
     assert await store.create("store-key", session, expires_at=expires_at) == 1
 
     collection.documents[0]["expires_at"] = "not-a-datetime"
@@ -405,7 +405,7 @@ async def test_cas_retry_normalizes_expiration_before_bson_comparison() -> None:
         123456,
         tzinfo=timezone(timedelta(hours=-5)),
     )
-    expected = datetime(2030, 1, 2, 8, 4, 5, 123000, tzinfo=timezone.utc)
+    expected = datetime(2030, 1, 2, 8, 4, 5, 123000, tzinfo=UTC)
 
     await store.create("store-key", first)
     assert (
@@ -445,7 +445,7 @@ async def test_default_ttl_expiration_uses_bson_millisecond_precision() -> None:
     await store.create("store-key", AgentSession())
 
     expires_at = cast(datetime, collection.documents[0]["expires_at"])
-    assert expires_at.tzinfo is timezone.utc
+    assert expires_at.tzinfo is UTC
     assert expires_at.microsecond % 1000 == 0
 
 

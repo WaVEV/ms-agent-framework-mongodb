@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -155,13 +155,23 @@ class FakeCollection:
         self.deleted_filter = query
         return Result(deleted_count=2)
 
-    def find(self, query: dict[str, Any], projection: dict[str, Any]) -> FakeCursor:
+    def find(
+        self,
+        query: dict[str, Any],
+        projection: dict[str, Any],
+        *,
+        sort: list[tuple[str, int]] | None = None,
+        limit: int = 0,
+    ) -> FakeCursor:
         if isinstance(query.get("_id"), dict) and "$in" in query["_id"]:
             self.replay_filter = query
             return FakeCursor(self.replay_documents)
         self.find_filter = query
         self.find_projection = projection
-        return FakeCursor(self.metadata_documents)
+        cursor = FakeCursor(self.metadata_documents)
+        if sort is not None:
+            cursor.sort(*sort[0])
+        return cursor.limit(limit)
 
     async def list_search_indexes(self, *, name: str) -> FakeCursor:
         del name
@@ -247,7 +257,7 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
             "role": "user",
             "content": "remember blue",
             "session_id": "old-session",
-            "created_at": datetime.now(timezone.utc),
+            "created_at": datetime.now(UTC),
         }
     ]
     memory = provider(collection)
@@ -811,7 +821,7 @@ async def test_after_run_stores_only_input_and_response_text() -> None:
 
 async def test_scoped_deletion_and_bounded_metadata_pagination() -> None:
     collection = FakeCollection()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     collection.metadata_documents = [
         {"_id": "a", "role": "user", "created_at": now, "user_id": "user-1"},
         {"_id": "b", "role": "assistant", "created_at": now, "user_id": "user-1"},

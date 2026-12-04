@@ -14,8 +14,8 @@ class Cursor:
         self.documents = documents
         self.maximum = len(documents)
 
-    def sort(self, _field: str, _direction: int) -> Cursor:
-        self.documents.sort(key=lambda document: document["sequence"], reverse=True)
+    def sort(self, field: str, direction: int) -> Cursor:
+        self.documents.sort(key=lambda document: document[field], reverse=direction == -1)
         return self
 
     def limit(self, value: int) -> Cursor:
@@ -62,14 +62,15 @@ class Collection:
         ]
         return object()
 
-    def find(self, query: dict[str, Any]) -> Cursor:
-        return Cursor(
+    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> Cursor:
+        cursor = Cursor(
             [
                 document
                 for document in self.documents
                 if all(document.get(key) == value for key, value in query.items())
             ]
         )
+        return cursor.sort(*sort[0]).limit(limit)
 
 
 async def test_language_neutral_history_order_and_retry_contract() -> None:

@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import TracebackType
 from typing import Any, ClassVar, TypeVar, cast
 
@@ -269,12 +269,12 @@ class MongoDBHistoryProvider(HistoryProvider):
         query: MongoDocument = {"_kind": "message", **scope}
         if self.options.max_age is not None:
             query["created_at"] = {
-                "$gte": datetime.now(timezone.utc) - self.options.max_age,
+                "$gte": datetime.now(UTC) - self.options.max_age,
             }
-        cursor = (
-            self.collection.find(query)
-            .sort("sequence", DESCENDING)
-            .limit(self.options.max_messages)
+        cursor = self.collection.find(
+            query,
+            sort=[("sequence", DESCENDING)],
+            limit=self.options.max_messages,
         )
         documents = await cursor.to_list(length=self.options.max_messages)
         documents.reverse()
@@ -398,7 +398,7 @@ class MongoDBHistoryProvider(HistoryProvider):
                     token=token,
                     count=len(candidates),
                 )
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 for ordinal, candidate in enumerate(candidates):
                     candidate["sequence"] = first_sequence + ordinal
                     candidate["created_at"] = now
@@ -462,8 +462,8 @@ class MongoDBHistoryProvider(HistoryProvider):
             "token": token,
             "count": count,
             "first_sequence": first_sequence,
-            "created_at": datetime.now(timezone.utc),
-            "expires_at": datetime.now(timezone.utc) + self.RESERVATION_RETENTION,
+            "created_at": datetime.now(UTC),
+            "expires_at": datetime.now(UTC) + self.RESERVATION_RETENTION,
         }
         try:
             await self.collection.insert_one(reservation)
@@ -727,7 +727,7 @@ async def _with_timeout(
 ) -> _T:
     try:
         return await asyncio.wait_for(awaitable, timeout=timeout)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise MongoDBTimeoutError(f"MongoDB History {operation} deadline exceeded.") from exc
 
 

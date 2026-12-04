@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -86,7 +86,7 @@ async def test_session_store_round_trip_concurrency_isolation_deletion_and_expir
         await first.create(
             f"{prefix}-expiring",
             expiring,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=2),
+            expires_at=datetime.now(UTC) + timedelta(seconds=2),
         )
         deadline = asyncio.get_running_loop().time() + 120
         while await first.get(f"{prefix}-expiring") is not None:

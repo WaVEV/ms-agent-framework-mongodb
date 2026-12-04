@@ -7,7 +7,8 @@ from enum import Enum
 from typing import TypeAlias
 
 
-class MongoDBIndexState(str, Enum):
+# Keep the public enum's existing string representation.
+class MongoDBIndexState(str, Enum):  # noqa: UP042
     """Observable lifecycle state of a MongoDB Search index."""
 
     MISSING = "missing"

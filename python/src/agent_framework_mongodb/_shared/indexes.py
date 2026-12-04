@@ -85,8 +85,6 @@ async def _await_before_deadline(awaitable: Awaitable[_T], deadline: float) -> _
         raise _IndexPollingTimeout
     try:
         return task.result()
-    except asyncio.TimeoutError as exc:
-        raise _IndexPollingTimeout from exc
     except TimeoutError as exc:
         raise _IndexPollingTimeout from exc
 
@@ -218,7 +216,7 @@ class VectorIndexManager:
             documents = await cursor.to_list(length=1)
         except asyncio.CancelledError:
             raise
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MongoDBTimeoutError(
                 f"Vector Search index '{self.expected.name}' inspection timed out."
             ) from exc
@@ -527,7 +525,7 @@ class SearchIndexManager:
             documents = await cursor.to_list(length=1)
         except asyncio.CancelledError:
             raise
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MongoDBTimeoutError(
                 f"MongoDB Search index '{self.expected.name}' inspection timed out."
             ) from exc

@@ -11,30 +11,13 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from email.parser import BytesParser
 from pathlib import Path
-from zipfile import ZipFile
 
 _ROOT = Path(__file__).resolve().parents[1]
 
 
 def _venv_python(path: Path) -> Path:
     return path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-
-
-def _non_framework_dependencies(wheel: Path) -> list[str]:
-    with ZipFile(wheel) as archive:
-        metadata_names = (
-            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
-        )
-        metadata_name = next(metadata_names)
-        metadata = BytesParser().parsebytes(archive.read(metadata_name))
-    dependencies = metadata.get_all("Requires-Dist", [])
-    return [
-        dependency
-        for dependency in dependencies
-        if not dependency.startswith("agent-framework-core")
-    ]
 
 
 def _record(
@@ -108,7 +91,14 @@ def _write_reports(
     )
 
 
-def run_row(version: str, label: str, channel: str, report_dir: Path) -> int:
+def run_row(
+    version: str,
+    label: str,
+    channel: str,
+    report_dir: Path,
+    *,
+    constraint: Path | None = None,
+) -> int:
     """Execute a complete exact-version row and retain evidence on every failure."""
     report_dir.mkdir(parents=True, exist_ok=True)
     environment = _ROOT / f".framework-{label}"
@@ -118,28 +108,26 @@ def run_row(version: str, label: str, channel: str, report_dir: Path) -> int:
 
     results: list[dict[str, object]] = []
     failure = ""
+    requirements = [f"agent-framework-core=={version}"]
+    if constraint is not None:
+        requirements.extend(["--constraint", str(constraint.resolve())])
+    row_python = str(_venv_python(environment))
     try:
         setup_commands = [
             [sys.executable, "-m", "venv", str(environment)],
             [
-                str(_venv_python(environment)),
+                row_python,
                 "-m",
                 "pip",
                 "install",
                 "--disable-pip-version-check",
+                "--report",
+                str(report_dir / "dev-install.json"),
+                *requirements,
                 "-e",
                 ".[dev]",
             ],
-            [
-                str(_venv_python(environment)),
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                "--force-reinstall",
-                "--no-deps",
-                f"agent-framework-core=={version}",
-            ],
+            [row_python, "-m", "pip", "check"],
         ]
         for command in setup_commands:
             completed = _record(command, results)
@@ -147,7 +135,6 @@ def run_row(version: str, label: str, channel: str, report_dir: Path) -> int:
                 failure = f"setup command failed with exit code {completed.returncode}"
                 break
 
-        row_python = str(_venv_python(environment))
         if not failure:
             commands = [
                 [
@@ -226,18 +213,12 @@ def run_row(version: str, label: str, channel: str, report_dir: Path) -> int:
                     "pip",
                     "install",
                     "--disable-pip-version-check",
-                    f"agent-framework-core=={version}",
-                    *_non_framework_dependencies(wheel),
-                ],
-                [
-                    str(_venv_python(consumer)),
-                    "-m",
-                    "pip",
-                    "install",
-                    "--disable-pip-version-check",
-                    "--no-deps",
+                    "--report",
+                    str(report_dir / f"{kind}-install.json"),
+                    *requirements,
                     str(artifact),
                 ],
+                [str(_venv_python(consumer)), "-m", "pip", "check"],
                 [str(_venv_python(consumer)), "scripts/smoke_public_api.py"],
             ]
             if kind == "wheel":
@@ -287,8 +268,15 @@ def main() -> int:
     parser.add_argument("--label", required=True)
     parser.add_argument("--channel", required=True, choices=("stable", "preview"))
     parser.add_argument("--report-dir", required=True, type=Path)
+    parser.add_argument("--constraint", type=Path)
     args = parser.parse_args()
-    return run_row(args.version, args.label, args.channel, args.report_dir.resolve())
+    return run_row(
+        args.version,
+        args.label,
+        args.channel,
+        args.report_dir.resolve(),
+        constraint=args.constraint,
+    )
 
 
 if __name__ == "__main__":
