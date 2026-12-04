@@ -325,9 +325,9 @@ async def test_all_rag_runtime_modes_are_read_only(mode: MongoDBSearchMode) -> N
 def test_dependency_constraints_and_samples_are_secret_free() -> None:
     python_root = Path(__file__).parents[2]
     configuration = (python_root / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"agent-framework-core>=1.13,<2"' in configuration
-    assert '"opentelemetry-api>=1.39,<2"' in configuration
-    assert '"pymongo>=4.13,<5"' in configuration
+    assert '"agent-framework-core>=1.19.0,<2"' in configuration
+    assert '"opentelemetry-api>=1.45.2,<2"' in configuration
+    assert '"pymongo>=4.18.3,<5"' in configuration
 
     forbidden = ("mongodb+srv://", "mongodb://", "api_key=", "password=")
     for sample in (python_root / "samples").glob("*.py"):

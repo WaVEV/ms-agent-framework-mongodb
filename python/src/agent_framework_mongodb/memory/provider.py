@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import TracebackType
 from typing import Any, ClassVar, cast
 
@@ -223,7 +223,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 ),
                 timeout=self.retrieval_timeout,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB Memory retrieval deadline exceeded.") from exc
 
     async def _search(
@@ -291,7 +291,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 self._store(messages, session_id=session_id, state=state),
                 timeout=self.persistence_timeout,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB Memory persistence deadline exceeded.") from exc
 
     async def _store(
@@ -312,7 +312,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             return 0
         scope = self._scope_filter(session_id=session_id)
         vectors = await self._embed([message.text for message in eligible])
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         retry_state = state if state is not None else self._direct_retry_state
         batch_fingerprint = _batch_fingerprint(eligible, scope=scope)
         legacy_batch_fingerprint = _legacy_batch_fingerprint(eligible, scope=scope)
@@ -562,10 +562,13 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "expires_at": 1,
         }
         try:
-            find_cursor = self.collection.find(query, projection)
-            documents = (
-                await find_cursor.sort("_id", ASCENDING).limit(size + 1).to_list(length=size + 1)
+            find_cursor = self.collection.find(
+                query,
+                projection,
+                sort=[("_id", ASCENDING)],
+                limit=size + 1,
             )
+            documents = await find_cursor.to_list(length=size + 1)
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:

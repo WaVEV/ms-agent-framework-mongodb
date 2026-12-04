@@ -78,13 +78,14 @@ reporting.
 
 ## CI security controls
 
-Credential-free pull requests run the Python 3.10 quality workflow without repository
+Credential-free pull requests run the Python 3.14 quality workflow without repository
 or deployment secrets. It executes tests and coverage, Ruff, MyPy, Pyright, package
 build and Twine validation, and imports from the exact wheel and source distribution in
-fresh environments. Separate workflows run the local high-confidence
+fresh environments. The exact wheel also runs the tests and public API smoke check
+on Python 3.11. Separate workflows run the local high-confidence
 credential-pattern scanner on every change and GitHub-native CodeQL for Python and
 dependency review. A distinct pull-request and scheduled workflow installs the package
-and all transitive runtime dependencies in a clean Python 3.10 environment, then audits
+and all transitive runtime dependencies in a clean Python 3.14 environment, then audits
 that environment with the maintained `pip-audit` tool pinned to version 2.10.1. Known
 vulnerabilities fail the workflow. The unpublished project distribution and environment
 bootstrap tools are removed from the audit target after dependency resolution, leaving

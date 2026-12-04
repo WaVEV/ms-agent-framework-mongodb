@@ -92,13 +92,12 @@ deployment never uploads to PyPI. Manual dispatch additionally requires
 
 ## Agent Framework compatibility
 
-`Python Agent Framework compatibility` runs on relevant pull requests, pushes
-to `main` and the Python build branch, and weekly. Its default gate asks the
-official PyPI JSON API for the latest non-yanked stable
-`agent-framework-core` version and, when another stable release is inside the
-declared supported range, the immediately previous supported stable version.
-Versions are ordered with `packaging.version.Version`; releases with no files or
-only yanked files are excluded.
+`Python Agent Framework compatibility` tests the runtime minimums from
+`pyproject.toml` on relevant pull requests and pushes. Weekly and release runs
+select the latest and previous stable `agent-framework-core` releases from the
+official PyPI JSON API. Versions must be in range and have a non-yanked
+distribution for the CI interpreter. Pip resolves PyMongo and OpenTelemetry
+within their declared ranges alongside each selected Agent Framework version.
 
 A manual dispatch may also request the latest preview and an optional exact
 PEP 440 version. “Preview” means a real prerelease/dev release; when none
@@ -108,12 +107,12 @@ yanked, missing, or distribution-less release fails resolution.
 Each exact-version row runs all credential-free tests, Ruff, MyPy, Pyright, API
 baseline and credential checks, builds and validates wheel/sdist, and installs
 both into clean consumers. Artifacts include `pytest.xml`, `summary.json`,
-`summary.md`, and `pip-freeze.txt`. Resolution JSON and Markdown identify the
-PyPI source and selected channels.
+`summary.md`, `pip-freeze.txt`, and pip installation reports for the development,
+wheel, and source distribution environments.
 
 ## Local rehearsal
 
-Install the development extra, then run from `python`:
+Install the development extra, then run from `python` with Python 3.14:
 
 ```powershell
 python -m pip install -e ".[dev]"

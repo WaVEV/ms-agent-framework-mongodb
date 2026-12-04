@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from agent_framework import AgentSession
 
@@ -55,7 +55,7 @@ async def run(*, keep: bool) -> None:
         version = await store.create(
             store_key,
             session,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds),
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
         )
         loaded = await store.get_versioned(store_key)
         if loaded is None:
@@ -65,7 +65,7 @@ async def run(*, keep: bool) -> None:
             store_key,
             loaded.session,
             expected_version=loaded.version,
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds),
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
         )
         print(f"Created version 1; resumed version {version}; expiration configured.")
         if not keep:

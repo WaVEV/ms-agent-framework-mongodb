@@ -7,8 +7,10 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 _PYTHON_ROOT = Path(__file__).resolve().parents[2]
+_FIXTURE_RANGE = SpecifierSet(">=1.13,<2")
 
 
 def _load_script(name: str) -> ModuleType:
@@ -31,6 +33,7 @@ def _pypi_payload() -> dict[str, object]:
             "1.15.0rc1": [{"yanked": False}],
             "1.15.0b1": [{"yanked": True}],
             "1.16.0.dev1": [],
+            "1.17.0": [{"yanked": False, "requires_python": ">=4"}],
             "not-a-version": [{"yanked": False}],
         }
     }
@@ -39,7 +42,9 @@ def _pypi_payload() -> dict[str, object]:
 def test_framework_resolution_distinguishes_stable_preview_and_yanked() -> None:
     resolver = _load_script("resolve_framework_versions")
 
-    matrix = resolver.resolve_matrix(_pypi_payload(), include_preview=True)
+    matrix = resolver.resolve_matrix(
+        _pypi_payload(), include_preview=True, supported=_FIXTURE_RANGE
+    )
 
     assert matrix == [
         {"label": "latest-stable", "version": "1.14.0", "channel": "stable"},
@@ -57,7 +62,7 @@ def test_framework_resolution_supports_a_single_published_stable_release() -> No
         "1.14.0rc1": [{"yanked": False}],
     }
 
-    matrix = resolver.resolve_matrix(payload, include_preview=True)
+    matrix = resolver.resolve_matrix(payload, include_preview=True, supported=_FIXTURE_RANGE)
 
     assert matrix == [
         {"label": "latest-stable", "version": "1.13.0", "channel": "stable"},
@@ -69,22 +74,35 @@ def test_framework_resolution_rejects_yanked_or_unknown_exact_version() -> None:
     resolver = _load_script("resolve_framework_versions")
 
     with pytest.raises(ValueError, match="absent, yanked"):
-        resolver.resolve_matrix(_pypi_payload(), exact="1.15.0b1")
+        resolver.resolve_matrix(_pypi_payload(), exact="1.15.0b1", supported=_FIXTURE_RANGE)
 
 
 def test_framework_resolution_rejects_exact_version_outside_supported_range() -> None:
     resolver = _load_script("resolve_framework_versions")
 
     with pytest.raises(ValueError, match="outside the supported range"):
-        resolver.resolve_matrix(_pypi_payload(), exact="1.12.0")
+        resolver.resolve_matrix(_pypi_payload(), exact="1.12.0", supported=_FIXTURE_RANGE)
 
 
 def test_framework_resolution_deduplicates_an_exact_selected_version() -> None:
     resolver = _load_script("resolve_framework_versions")
 
-    matrix = resolver.resolve_matrix(_pypi_payload(), exact="1.13.0")
+    matrix = resolver.resolve_matrix(_pypi_payload(), exact="1.13.0", supported=_FIXTURE_RANGE)
 
     assert [item["version"] for item in matrix] == ["1.14.0", "1.13.0"]
+
+
+def test_runtime_minimum_pins_are_derived_from_the_manifest(tmp_path: Path) -> None:
+    requirements = _load_script("ci_requirements")
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(
+        '[project]\ndependencies = ["example-package<3,>=2.1", "example-other>=4.2.1,<5"]\n',
+        encoding="utf-8",
+    )
+    assert requirements.minimum_runtime_pins(manifest) == {
+        "example-package": "2.1",
+        "example-other": "4.2.1",
+    }
 
 
 def test_release_rehearsal_dry_run_is_non_publishing() -> None:
@@ -122,6 +140,10 @@ def test_compatibility_runner_retains_failure_evidence_contract() -> None:
     )
 
     assert "pip-freeze.txt" in script
+    assert "dev-install.json" in script
+    assert "{kind}-install.json" in script
+    assert '"--no-deps"' not in script
+    assert '"pip", "check"' in script
     assert "pytest.xml" in script
     assert "summary.json" in script
     assert "summary.md" in script

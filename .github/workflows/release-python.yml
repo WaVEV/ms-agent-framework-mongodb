@@ -42,14 +42,14 @@ jobs:
         env:
           DISPATCH_REF: ${{ github.ref_name }}
         run: test "$DISPATCH_REF" = main
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ github.event_name == 'push' && github.sha || inputs.commit }}
           fetch-depth: 0
           persist-credentials: true
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.14"
       - name: Validate main ancestry, version, and release tag
         id: release
         working-directory: python
@@ -60,7 +60,8 @@ jobs:
             test "$SHA" = "$GITHUB_SHA"
           fi
           git merge-base --is-ancestor "$SHA" origin/main
-          python -m pip install --disable-pip-version-check "packaging>=24,<26"
+          python scripts/ci_requirements.py --dev packaging > "$RUNNER_TEMP/python-parser.txt"
+          python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/python-parser.txt"
           TAG="$(python scripts/validate_version_readiness.py \
             --pyproject pyproject.toml --baseline api-baseline.json --output tag)"
           VERSION="${TAG#python-v}"
@@ -86,18 +87,19 @@ jobs:
     outputs:
       matrix: ${{ steps.versions.outputs.matrix }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.14"
       - name: Resolve stable compatibility versions
         id: versions
         working-directory: python
         run: |
-          python -m pip install --disable-pip-version-check "packaging>=24,<26"
+          python scripts/ci_requirements.py --dev packaging > "$RUNNER_TEMP/python-parser.txt"
+          python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/python-parser.txt"
           python scripts/resolve_framework_versions.py \
             --json-output compatibility-reports/resolution.json \
             --markdown-output compatibility-reports/resolution.md
@@ -116,13 +118,13 @@ jobs:
       FRAMEWORK_VERSION: ${{ matrix.version }}
       REPORT_DIR: compatibility-reports/${{ matrix.label }}-${{ matrix.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: python/pyproject.toml
       - name: Run isolated compatibility gate
@@ -134,7 +136,7 @@ jobs:
             --label "${{ matrix.label }}" \
             --channel "${{ matrix.channel }}" \
             --report-dir "$REPORT_DIR"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         if: always()
         with:
           name: python-release-compatibility-${{ matrix.label }}-${{ matrix.version }}
@@ -152,14 +154,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:
-          python-version: "3.10"
+          python-version: |
+            3.11
+            3.14
           cache: pip
           cache-dependency-path: python/pyproject.toml
       - name: Validate exact tag and install release tools
@@ -186,7 +190,7 @@ jobs:
           python -m ruff check src tests samples scripts ../scripts/scan_credentials.py
           python -m ruff format --check src tests samples scripts ../scripts/scan_credentials.py
           python -m mypy
-          python -m pyright
+          python -m pyright --pythonpath "$(command -v python)"
           python scripts/check_api_baseline.py api-baseline.json
           python ../scripts/scan_credentials.py
           printf '# Release gate\n\nCommit: `%s`\n\nResult: **passed**\n' \
@@ -211,12 +215,29 @@ jobs:
           .release-smoke-sdist/bin/python scripts/smoke_public_api.py --expected-version "$RELEASE_VERSION"
           .release-smoke-wheel/bin/python -m pip install --disable-pip-version-check \
             --upgrade pip setuptools
-          pip-audit --path .release-smoke-wheel/lib/python3.10/site-packages \
+          pip-audit --path .release-smoke-wheel/lib/python3.14/site-packages \
             --format cyclonedx-json --output dist/agent-framework-mongodb.sbom.cdx.json
           (cd dist/packages && sha256sum *) > dist/PACKAGE_SHA256SUMS
           sha256sum dist/packages/* dist/*.sbom.cdx.json > dist/SHA256SUMS
           python scripts/verify_artifacts.py --supplemental \
             dist/*.sbom.cdx.json dist/PACKAGE_SHA256SUMS dist/SHA256SUMS
+      - name: Test the exact release wheel on Python 3.11
+        id: minimum-python
+        if: steps.package.outcome == 'success'
+        continue-on-error: true
+        working-directory: python
+        env:
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          wheel=(dist/packages/*.whl)
+          python scripts/ci_requirements.py --minimum-runtime > "$RUNNER_TEMP/runtime-minimum.txt"
+          python3.11 -m venv .minimum-python-wheel
+          .minimum-python-wheel/bin/python -m pip install --disable-pip-version-check \
+            --constraint "$RUNNER_TEMP/runtime-minimum.txt" "${wheel[0]}[dev]"
+          .minimum-python-wheel/bin/python -m pip check
+          .minimum-python-wheel/bin/python -m pip freeze > dist/reports/pip-freeze-python3.11.txt
+          .minimum-python-wheel/bin/python scripts/smoke_public_api.py --expected-version "$RELEASE_VERSION"
+          .minimum-python-wheel/bin/python -m pytest --junitxml=dist/reports/pytest-python3.11.xml -q
       - name: Finalize release evidence
         if: always()
         working-directory: python
@@ -224,6 +245,7 @@ jobs:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           GATE_OUTCOME: ${{ steps.release-gate.outcome }}
           PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+          MINIMUM_PYTHON_OUTCOME: ${{ steps.minimum-python.outcome }}
           RELEASE_SHA: ${{ needs.tag.outputs.sha }}
         run: |
           mkdir -p dist/reports
@@ -235,11 +257,11 @@ jobs:
               '<testcase name="release-gate"><failure message="pytest did not complete"/></testcase>' \
               '</testsuite>' > dist/reports/pytest.xml
           fi
-          python -c "import json, os, pathlib; pathlib.Path('dist/reports/release-gate.json').write_text(json.dumps({'commit': os.environ['RELEASE_SHA'], 'setup': os.environ['SETUP_OUTCOME'], 'gate': os.environ['GATE_OUTCOME'], 'package': os.environ['PACKAGE_OUTCOME']}, indent=2) + '\n', encoding='utf-8')"
-          printf '# Release gate\n\nCommit: `%s`\n\n- Setup: **%s**\n- Gate: **%s**\n- Package: **%s**\n' \
-            "$RELEASE_SHA" "$SETUP_OUTCOME" "$GATE_OUTCOME" "$PACKAGE_OUTCOME" \
+          python -c "import json, os, pathlib; pathlib.Path('dist/reports/release-gate.json').write_text(json.dumps({'commit': os.environ['RELEASE_SHA'], 'setup': os.environ['SETUP_OUTCOME'], 'gate': os.environ['GATE_OUTCOME'], 'package': os.environ['PACKAGE_OUTCOME'], 'minimum_python': os.environ['MINIMUM_PYTHON_OUTCOME']}, indent=2) + '\n', encoding='utf-8')"
+          printf '# Release gate\n\nCommit: `%s`\n\n- Setup: **%s**\n- Gate: **%s**\n- Package: **%s**\n- Python 3.11 wheel: **%s**\n' \
+            "$RELEASE_SHA" "$SETUP_OUTCOME" "$GATE_OUTCOME" "$PACKAGE_OUTCOME" "$MINIMUM_PYTHON_OUTCOME" \
             > dist/reports/release-gate.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         if: always()
         with:
           name: python-release-${{ needs.tag.outputs.tag }}
@@ -253,10 +275,12 @@ jobs:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           GATE_OUTCOME: ${{ steps.release-gate.outcome }}
           PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+          MINIMUM_PYTHON_OUTCOME: ${{ steps.minimum-python.outcome }}
         run: |
           test "$SETUP_OUTCOME" = success
           test "$GATE_OUTCOME" = success
           test "$PACKAGE_OUTCOME" = success
+          test "$MINIMUM_PYTHON_OUTCOME" = success
 
   provenance:
     needs: [tag, build]
@@ -267,7 +291,7 @@ jobs:
       attestations: write
       contents: read
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: python-release-${{ needs.tag.outputs.tag }}
           path: dist
@@ -341,14 +365,14 @@ jobs:
           PY
       - name: Attest exact distributions
         id: attest
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # actions/attest v4.2.1
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # actions/attest v4.2.2
         with:
           subject-path: |
             dist/packages/*.whl
             dist/packages/*.tar.gz
           predicate-type: https://slsa.dev/provenance/v1
           predicate-path: dist/release-provenance-predicate.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: python-release-provenance-${{ needs.tag.outputs.tag }}
           path: ${{ steps.attest.outputs.bundle-path }}
@@ -372,12 +396,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: python-release-${{ needs.tag.outputs.tag }}
           path: dist
       - name: Publish through PyPI trusted publishing
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # pypa/gh-action-pypi-publish release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # pypa/gh-action-pypi-publish release/v1
         with:
           packages-dir: dist/packages
 
@@ -390,14 +414,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions/setup-python v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:
-          python-version: "3.10"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+          python-version: "3.14"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: python-release-${{ needs.tag.outputs.tag }}
           path: dist
@@ -434,15 +458,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: python-release-${{ needs.tag.outputs.tag }}
           path: release-assets
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           name: python-release-provenance-${{ needs.tag.outputs.tag }}
           path: release-assets/provenance
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # actions/download-artifact v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
         with:
           pattern: python-release-compatibility-*
           path: compatibility

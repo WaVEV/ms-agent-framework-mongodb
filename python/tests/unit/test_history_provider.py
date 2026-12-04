@@ -96,7 +96,7 @@ class FakeCollection:
         self.documents.append(document)
         return Result()
 
-    def find(self, query: dict[str, Any]) -> FakeCursor:
+    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> FakeCursor:
         if self.fail_reads:
             raise ConnectionFailure("private-host.invalid")
         self.find_filter = query
@@ -109,7 +109,7 @@ class FakeCollection:
                 if not isinstance(value, dict)
             )
         ]
-        self.cursor = FakeCursor(matching)
+        self.cursor = FakeCursor(matching).sort(*sort[0]).limit(limit)
         return self.cursor
 
     async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:

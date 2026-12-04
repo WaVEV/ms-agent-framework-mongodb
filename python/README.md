@@ -12,7 +12,7 @@ python -m pip install agent-framework-mongodb
 ```
 
 This repository has not published the distribution yet. For release-candidate
-testing, run the complete non-publishing rehearsal from this directory:
+testing, run the complete non-publishing rehearsal from this directory with Python 3.14:
 
 ```powershell
 python -m pip install -e ".[dev]"
@@ -32,8 +32,8 @@ release coordinator. Publication still requires every documented governance
 variable and protected-environment approval.
 
 Do not install an unverified registry project with this name. The package
-requires Python 3.10 or later, Agent Framework Core 1.13 or later (but below
-2.0), PyMongo 4.13 or later (but below 5.0), and OpenTelemetry API 1.39 or later
+requires Python 3.11 or later, Agent Framework Core 1.19.0 or later (but below
+2.0), PyMongo 4.18.3 or later (but below 5.0), and OpenTelemetry API 1.45.2 or later
 (but below 2.0). Only versions recorded in the
 [compatibility evidence](../docs/development/release/python-packaging.md) are
 release-tested.

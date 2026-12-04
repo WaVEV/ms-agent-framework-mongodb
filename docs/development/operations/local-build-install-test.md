@@ -17,7 +17,7 @@ checkout.
 
 - Git checkout of this repository
 - Internet access to restore third-party dependencies
-- Python 3.10 or later
+- Python 3.11 or later
 - .NET 11 SDK (the version pinned by `dotnet/global.json`)
 - .NET 8 and 10 runtimes to run the .NET tests on every test target framework
 - Docker, for the .NET integration tests and package smoke tests
@@ -30,13 +30,14 @@ credentials, collections, and indexes documented in the
 
 ## Python
 
-Run these commands from the repository's `python` directory.
+Run these commands from the repository's `python` directory. The development
+and release rehearsal examples use Python 3.14, matching CI.
 
 ### Create a development environment
 
 ```powershell
 cd <repository-root>\python
-py -3.10 -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
@@ -62,14 +63,14 @@ python -m build
 
 This creates one wheel and one source distribution under `python\dist`.
 
-### Install and smoke-test the wheel
+### Install and smoke-test the wheel on Python 3.11
 
 Use a separate virtual environment so the test cannot resolve the editable
 source checkout:
 
 ```powershell
 deactivate
-py -3.10 -m venv .venv-consumer
+py -3.11 -m venv .venv-consumer
 .\.venv-consumer\Scripts\Activate.ps1
 $wheel = Get-ChildItem .\dist\*.whl | Select-Object -First 1
 python -m pip install $wheel.FullName

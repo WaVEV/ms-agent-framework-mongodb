@@ -66,7 +66,8 @@ _BUILTIN_SEARCH_ANALYZERS = frozenset(
 )
 
 
-class MongoDBSearchMode(str, Enum):
+# Keep the public enum's existing string representation.
+class MongoDBSearchMode(str, Enum):  # noqa: UP042
     """Supported MongoDB retrieval modes."""
 
     VECTOR_ANN = "vector_ann"

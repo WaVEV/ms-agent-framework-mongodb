@@ -20,7 +20,7 @@ def test_distribution_metadata_uses_canonical_repository_facts() -> None:
     assert package_metadata["Name"] == "agent-framework-mongodb"
     assert package_metadata["License-Expression"] == "MIT"
     assert package_metadata["Author"] == "Shankar Narayanan SGS"
-    assert package_metadata["Requires-Python"] == ">=3.10"
+    assert package_metadata["Requires-Python"] == ">=3.11"
     assert package_metadata["Project-URL"] == (
         "Source, https://github.com/mongo/ms-agent-framework-mongodb"
     )
@@ -29,7 +29,8 @@ def test_distribution_metadata_uses_canonical_repository_facts() -> None:
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.14",
         "Programming Language :: Python :: 3 :: Only",
         "Typing :: Typed",
     }

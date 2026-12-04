@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from math import inf
 from typing import Any, cast
 
@@ -33,7 +33,7 @@ _OUT_OF_RANGE_FACTORIES: tuple[Callable[[int], MongoDBFilter], ...] = (
 
 
 def test_filter_ast_supports_required_operator_surface() -> None:
-    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    created = datetime(2026, 1, 1, tzinfo=UTC)
     expression = AndFilter(
         EqualFilter("tenant_id", "tenant-a"),
         NotEqualFilter("status", "deleted"),

@@ -23,8 +23,9 @@ record the proposed rationale and do not override those specifications.
   history; no maintainer, support address, or publishing identity is inferred
 - Source URL: `https://github.com/mongo/ms-agent-framework-mongodb`
 
-The package is currently a pre-release (`0.1.0.dev0`). The classifiers advertise
-only Python 3.10 because it is the only runtime in the current release gate.
+The package is currently a pre-release (`0.1.0.dev0`). The classifiers list Python
+3.11 and 3.14. CI runs quality, compatibility, packaging, and `pydoc` on 3.14.
+Quality and release also install the built wheel and run the tests on 3.11.
 `py.typed` declares the shipped inline typing information.
 
 The publishable version contract is the SemVer-shaped subset of canonical
@@ -78,33 +79,38 @@ migration, and deprecation review before regenerating it with `--write`.
 
 `.github/workflows/python-agent-framework-compatibility.yml` implements the
 runtime-resolved compatibility gate. `scripts/resolve_framework_versions.py`
-reads the official PyPI JSON API and uses `packaging.version.Version`; it
-excludes releases with no distributions and releases whose distributions are
-all yanked. The default matrix is latest stable plus immediately previous
-stable. Manual mode adds latest preview when present and an optional exact
-version. Stable is never relabeled or substituted as preview.
+uses the exact minimum runtime versions from `pyproject.toml` on pull requests
+and pushes. Weekly, release, and manual runs resolve the latest and previous
+eligible stable Agent Framework Core releases from the official PyPI JSON API.
+Manual runs can also request the latest preview and an exact version.
 
 `scripts/run_framework_compatibility.py` is the shared isolated row runner used
-by release CI and the local rehearsal. Each matrix row force-installs the exact
-resolved version and runs the complete
+by release CI and the local rehearsal. Pip resolves each environment in one
+installation with the selected Agent Framework Core version and the package's
+declared ranges. The weekly run picks up newer compatible PyMongo and
+OpenTelemetry releases. Each row runs the complete
 credential-free test, Ruff, MyPy, Pyright, API baseline, credential scan,
 package build/validation, and clean wheel/sdist consumer gates. JUnit XML,
-coverage XML, machine-readable JSON, Markdown, and `pip freeze` are retained,
+coverage XML, pip installation reports, Markdown, and `pip freeze` are retained,
 including on failure; workflows upload evidence in `always()` steps and enforce
 the recorded outcome only afterward. Pull requests,
 the Python build branch, `main`, weekly upstream drift, and manual dispatch are
 covered. These dynamic results are run evidence, not a hard-coded compatibility
 claim.
 
+Dependabot keeps proposing runtime, development-tool, and security updates.
+During review, raise a runtime minimum when a required API, supported runtime,
+or security fix requires a higher version.
+
 Only credential-free evidence is available. MongoDB deployment cells remain
 unadvertised until a named owner records real-deployment evidence.
 
 | Surface | Declared range or mode | Evidence on 2026-08-03 | Release status |
 | --- | --- | --- | --- |
-| Python | `>=3.10` | complete local gate uses CPython 3.10.4; CI uses 3.10 | Python versions above 3.10 are not yet release-evidenced |
-| Agent Framework Core | `>=1.13,<2` | latest/previous stable resolved at workflow runtime; manual preview/exact modes | retained compatibility workflow required on reviewed tag |
-| PyMongo | `>=4.13,<5` | local minimum 4.13.0 and newest-allowed 4.17.0 both pass constructor smoke; CI repeats both | endpoint CI required on reviewed tag |
-| OpenTelemetry API | `>=1.39,<2` | local minimum 1.39.0 and newest-allowed 1.44.0 both pass constructor smoke; CI repeats both | endpoint CI required on reviewed tag |
+| Python | `>=3.11` | complete local gate ran on CPython 3.10.4 | Python 3.14 quality and documentation checks and Python 3.11 wheel tests required on the reviewed tag |
+| Agent Framework Core | `>=1.19.0,<2` | latest/previous stable resolved at workflow runtime; manual preview/exact modes | retained compatibility workflow required on reviewed tag |
+| PyMongo | `>=4.18.3,<5` | constructor smoke covered 4.13.0 and 4.17.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
+| OpenTelemetry API | `>=1.45.2,<2` | constructor smoke covered 1.39.0 and 1.44.0 | CI tests the manifest minimum and resolves newer compatible versions weekly |
 | Vector ANN / ENN | pre-created MongoDB Vector Search index | no credentialed deployment evidence recorded | unsupported for publication |
 | Full-text | pre-created MongoDB Search index | no credentialed deployment evidence recorded | unsupported for publication |
 | Hybrid RRF | MongoDB 8.0+ with Search, Vector Search, and native `$rankFusion` | no credentialed deployment evidence recorded | unsupported for publication |
@@ -172,7 +178,7 @@ until that policy is known.
 
 ## Local verification
 
-From `python` on Python 3.10, the single local rehearsal command is:
+From `python` on Python 3.14, the single local rehearsal command is:
 
 ```powershell
 python -m pip install -e ".[dev]"

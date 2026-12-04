@@ -7,7 +7,7 @@ name = "agent-framework-mongodb"
 version = "0.1.0.dev0"
 description = "MongoDB integrations for Microsoft Agent Framework"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -18,14 +18,15 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3 :: Only",
     "Typing :: Typed",
 ]
 dependencies = [
     "agent-framework-core>=1.19.0,<2",
-    "opentelemetry-api>=1.39,<2",
-    "pymongo>=4.18.1,<5",
+    "opentelemetry-api>=1.45.2,<2",
+    "pymongo>=4.18.3,<5",
 ]
 
 [project.urls]
@@ -73,20 +74,18 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 strict = true
 packages = ["agent_framework_mongodb"]
 mypy_path = "src"
 
 [tool.pyright]
 include = ["src", "tests"]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "strict"
-venvPath = "."
-venv = ".venv"

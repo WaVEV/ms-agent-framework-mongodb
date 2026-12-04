@@ -176,18 +176,16 @@ async def test_checkpoint_storage_resumption_lineage_order_isolation_and_cleanup
             recovered_payload["checkpoint_id"] = f"{prefix}-recovered-{suffix}"
             recovered_checkpoints.append(WorkflowCheckpoint.from_dict(recovered_payload))
         await asyncio.gather(*(first.save(item) for item in recovered_checkpoints))
-        recovered_documents = (
-            await collection.find(
-                {
-                    **checkpoint_scope,
-                    "checkpoint_id": {
-                        "$in": [item.checkpoint_id for item in recovered_checkpoints],
-                    },
-                }
-            )
-            .sort("sequence", 1)
-            .to_list(length=2)
+        recovered_cursor = collection.find(
+            {
+                **checkpoint_scope,
+                "checkpoint_id": {
+                    "$in": [item.checkpoint_id for item in recovered_checkpoints],
+                },
+            },
+            sort=[("sequence", 1)],
         )
+        recovered_documents = await recovered_cursor.to_list(length=2)
         assert [item["sequence"] for item in recovered_documents] == [
             retained_max + 1,
             retained_max + 2,

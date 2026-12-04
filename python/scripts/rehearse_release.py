@@ -60,7 +60,7 @@ def command_plan(python: str = sys.executable) -> list[list[str]]:
             "../scripts/scan_credentials.py",
         ],
         [python, "-m", "mypy"],
-        [python, "-m", "pyright"],
+        [python, "-m", "pyright", "--pythonpath", python],
         [python, "scripts/check_api_baseline.py", "api-baseline.json"],
         [python, "../scripts/scan_credentials.py"],
         [python, "-m", "build", "--outdir", "dist/rehearsal/packages"],

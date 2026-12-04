@@ -154,7 +154,7 @@ class FailingCollection(Collection):
 class TimingOutCollection(Collection):
     async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
         del name
-        raise asyncio.TimeoutError
+        raise TimeoutError
 
 
 def memory(collection: Collection) -> MongoDBMemoryContextProvider:

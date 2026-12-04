@@ -9,7 +9,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from pymongo import DeleteOne, ReplaceOne
+from pymongo import ASCENDING, DeleteOne, ReplaceOne
 from pymongo.collation import Collation
 
 _SIMPLE_COLLATION = Collation(locale="simple")
@@ -272,11 +272,12 @@ class MongoDBDocumentLoader:
             }
             if last_source_id is not None:
                 bounds["$gt"] = last_source_id
-            cursor = (
-                self._collection.find({self._source_id_field: bounds}, projection)
-                .collation(_SIMPLE_COLLATION)
-                .sort(self._source_id_field, 1)
-                .limit(self._page_size)
+            cursor = self._collection.find(
+                {self._source_id_field: bounds},
+                projection,
+                collation=_SIMPLE_COLLATION,
+                sort=[(self._source_id_field, ASCENDING)],
+                limit=self._page_size,
             )
             page = await cursor.to_list(length=self._page_size)
             if not page:
