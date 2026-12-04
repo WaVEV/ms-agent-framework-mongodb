@@ -98,9 +98,9 @@ the Python build branch, `main`, weekly upstream drift, and manual dispatch are
 covered. These dynamic results are run evidence, not a hard-coded compatibility
 claim.
 
-Dependabot keeps proposing development-tool and security updates. Runtime
-minimums change when a required API, supported runtime, or security fix
-requires a higher version.
+Dependabot keeps proposing runtime, development-tool, and security updates.
+During review, raise a runtime minimum when a required API, supported runtime,
+or security fix requires a higher version.
 
 Only credential-free evidence is available. MongoDB deployment cells remain
 unadvertised until a named owner records real-deployment evidence.
