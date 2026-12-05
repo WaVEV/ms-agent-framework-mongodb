@@ -4,10 +4,11 @@ import asyncio
 import json
 from datetime import timedelta
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from agent_framework import (
+    Agent,
     AgentResponse,
     AgentSession,
     Annotation,
@@ -16,7 +17,7 @@ from agent_framework import (
     Message,
     SessionContext,
 )
-from pymongo.errors import ConnectionFailure
+from pymongo.errors import ConnectionFailure, DocumentTooLarge
 
 from agent_framework_mongodb import (
     MongoDBConfigurationError,
@@ -674,6 +675,87 @@ async def test_base_provider_filters_inputs_context_and_outputs() -> None:
         "output",
     ]
     assert replay_context.get_messages(sources={"mongodb-history"}) == replay_context.get_messages()
+
+
+async def test_history_attachment_just_below_bson_limit_is_saved() -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(cast(Any, collection), options=options())
+    attachment = Content.from_data(b"x" * (12 * 1024 * 1024 - 1024), "application/pdf")
+    batch = [
+        Message("user", ["Summarize this PDF."]),
+        Message("assistant", [attachment]),
+    ]
+    state: dict[str, Any] = {}
+
+    await provider.save_messages("session-1", batch, state=state)
+
+    restored = await provider.get_messages("session-1")
+    assert len(restored) == 2
+    assert restored[1].contents[0].uri == attachment.uri
+    assert state == {}
+
+
+async def test_oversized_history_attachment_is_rejected_before_reserving() -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(cast(Any, collection), options=options())
+    attachment = Content.from_data(b"x" * (12 * 1024 * 1024), "application/pdf")
+    batch = [
+        Message("user", ["Summarize this PDF."]),
+        Message("assistant", [attachment]),
+    ]
+    state: dict[str, Any] = {}
+
+    with pytest.raises(MongoDBPersistenceError, match="limit 16777216 bytes"):
+        await provider.save_messages("session-1", batch, state=state)
+
+    assert collection.documents == []
+    assert collection.counter_filters == []
+    assert state == {}
+
+
+async def test_oversized_input_fails_before_agent_calls_model() -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(
+        cast(Any, collection), options=options(max_document_size_bytes=2048)
+    )
+
+    class RecordingClient:
+        additional_properties: dict[str, Any] = {}
+        get_response = AsyncMock()
+
+    client = RecordingClient()
+    agent = Agent(cast(Any, client), context_providers=[provider])
+    message = Message("user", [Content.from_data(b"x" * 2048, "application/pdf")])
+
+    with pytest.raises(MongoDBPersistenceError, match="limit 2048 bytes"):
+        await agent.run(message, session=AgentSession(session_id="session-1"))
+
+    client.get_response.assert_not_awaited()
+    assert collection.documents == []
+    assert collection.counter_filters == []
+
+
+async def test_driver_size_error_cleans_up_only_the_failed_reservation() -> None:
+    class SizeRejectingCollection(FakeCollection):
+        async def insert_one(self, document: dict[str, Any]) -> Result:
+            if document.get("message_id") == "rejected":
+                raise DocumentTooLarge("driver size failure")
+            return await super().insert_one(document)
+
+    collection = SizeRejectingCollection()
+    provider = MongoDBHistoryProvider(cast(Any, collection), options=options())
+    await provider.save_messages("session-1", [Message("user", ["earlier"], message_id="earlier")])
+    previous_documents = collection.documents.copy()
+    state: dict[str, Any] = {}
+
+    with pytest.raises(MongoDBPersistenceError, match="exceeds the BSON document size limit"):
+        await provider.save_messages(
+            "session-1", [Message("user", ["rejected"], message_id="rejected")], state=state
+        )
+
+    assert collection.documents == previous_documents
+    assert collection.deleted_filters[-1]["_kind"] == "reservation"
+    assert state == {}
 
 
 async def test_concurrent_batches_receive_unique_monotonic_sequences() -> None:
