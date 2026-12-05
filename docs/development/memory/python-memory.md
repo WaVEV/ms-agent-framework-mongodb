@@ -42,10 +42,7 @@ uses one unordered `insert_many`. Documents use the lowercase schema from the
 Memory specification. A configured positive `retention` adds `expires_at`;
 permanent records omit it.
 
-Direct and automatic storage skip system messages. Search excludes legacy system
-records in MongoDB with a `$match` stage after `$vectorSearch`. Those records can
-still count toward the vector search limit and remain visible through
-`list_metadata()` for administration.
+Memory searches filter out messages with the `system` role.
 
 Document and batch fingerprints are SHA-256 hashes of canonical sorted,
 compact JSON structures. Scope fields and message fields remain distinct JSON
