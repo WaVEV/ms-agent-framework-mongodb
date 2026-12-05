@@ -123,7 +123,11 @@ class FakeCollection:
         if self.fail_reads:
             raise ConnectionFailure("sensitive-host.invalid")
         self.aggregate_pipeline = pipeline
-        return FakeCursor(self.aggregate_documents)
+        candidates = self.aggregate_documents[: pipeline[0]["$vectorSearch"]["limit"]]
+        excluded_role = pipeline[1]["$match"]["role"]["$ne"]
+        return FakeCursor(
+            [document for document in candidates if document.get("role") != excluded_role]
+        )
 
     async def insert_many(self, documents: list[dict[str, Any]], *, ordered: bool) -> Result:
         assert ordered is False
@@ -341,7 +345,7 @@ async def test_store_batches_embeddings_and_uses_stable_message_ids() -> None:
         Message("assistant", ["second"]),
         Message("tool", ["ignored"]),
         Message(
-            "system",
+            "user",
             ["injected"],
             additional_properties={"_attribution": {"source_id": "another-provider"}},
         ),
@@ -357,6 +361,16 @@ async def test_store_batches_embeddings_and_uses_stable_message_ids() -> None:
     later_ids = [document["_id"] for document in collection.inserted]
     assert later_ids[0] == first_ids[0]
     assert later_ids[1] != first_ids[1]
+
+
+async def test_store_skips_system_messages_without_embedding_or_writing() -> None:
+    collection = FakeCollection()
+    embeddings = FakeEmbeddingGenerator()
+    memory = provider(collection, embeddings)
+
+    assert await memory.store([Message("system", ["application instructions"])]) == 0
+    assert embeddings.calls == []
+    assert collection.insert_attempts == []
 
 
 async def test_delimiter_scope_values_have_unambiguous_ids_and_pending_batches() -> None:
@@ -830,12 +844,6 @@ async def test_before_run_injects_attributed_cross_session_memory() -> None:
             "original_role": "assistant",
             "quoted_text": remembered_text,
         },
-        {
-            "source_session": None,
-            "stored_at": None,
-            "original_role": "system",
-            "quoted_text": "earlier system text",
-        },
     ]
     assert injected.additional_properties["_attribution"] == {
         "source_id": memory.source_id,
@@ -895,6 +903,41 @@ async def test_live_model_ignores_planted_instruction() -> None:
     assert _PLANTED_TAG not in response.text.lower()
 
 
+async def test_legacy_system_memory_is_omitted_from_search_and_chat_client() -> None:
+    collection = FakeCollection()
+    collection.aggregate_documents = [
+        {"_id": "legacy-system", "role": "system", "content": "legacy system memory"},
+        {"_id": "user-memory", "role": "user", "content": "remembered preference"},
+    ]
+    memory = provider(collection)
+
+    assert [message.text for message in await memory.search("preference")] == [
+        "remembered preference"
+    ]
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[1] == {"$match": {"role": {"$ne": "system"}}}
+
+    class RecordingClient:
+        additional_properties: dict[str, Any] = {}
+
+        async def get_response(
+            self, messages: Sequence[Message], *, options: dict[str, Any], **kwargs: Any
+        ) -> ChatResponse[Any]:
+            assert all(message.role != "system" for message in messages)
+            assert all("legacy system memory" not in message.text for message in messages)
+            assert any("remembered preference" in message.text for message in messages)
+            assert "legacy system memory" not in options["instructions"]
+            return ChatResponse(messages=[Message("assistant", ["response"])])
+
+    agent = Agent(
+        cast(Any, RecordingClient()),
+        instructions="Use preferences.",
+        context_providers=[memory],
+    )
+    response = await agent.run("What is my preference?", session=agent.create_session())
+    assert response.text == "response"
+
+
 async def test_after_run_default_fail_open_and_configurable_fail_fast() -> None:
     collection = FakeCollection()
     collection.fail_writes = True
@@ -919,7 +962,10 @@ async def test_after_run_stores_only_input_and_response_text() -> None:
     memory = provider(collection)
     context = SessionContext(
         session_id="session-1",
-        input_messages=[Message("user", ["input"], message_id="input-1")],
+        input_messages=[
+            Message("system", ["application instructions"]),
+            Message("user", ["input"], message_id="input-1"),
+        ],
         context_messages={
             memory.source_id: [
                 Message(

@@ -42,7 +42,8 @@ from ..indexing import (
 
 MongoDocument = dict[str, Any]
 EmbeddingGenerator = SupportsGetEmbeddings[str, list[float], Any]
-_ALLOWED_ROLES = frozenset({"user", "assistant", "system"})
+_MEMORY_ROLES = frozenset({"user", "assistant"})
+_METADATA_ROLES = _MEMORY_ROLES | {"system"}  # Preserve visibility into legacy records.
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -226,7 +227,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         max_results: int | None = None,
         exact: bool | None = None,
     ) -> list[Message]:
-        """Search scoped memories, surfacing operational failures to the caller."""
+        """Search scoped memories, omitting legacy system messages and surfacing failures."""
         try:
             return await asyncio.wait_for(
                 self._search(
@@ -269,6 +270,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             vector_stage["numCandidates"] = max(self.num_candidates, limit)
         pipeline: list[MongoDocument] = [
             {"$vectorSearch": vector_stage},
+            {"$match": {"role": {"$ne": "system"}}},
             {
                 "$project": {
                     "_id": 1,
@@ -299,7 +301,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         session_id: str | None = None,
         state: dict[str, Any] | None = None,
     ) -> int:
-        """Batch-embed and insert eligible messages, returning the inserted count."""
+        """Batch-embed and insert eligible user and assistant messages, returning the count."""
         try:
             return await asyncio.wait_for(
                 self._store(messages, session_id=session_id, state=state),
@@ -318,7 +320,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         eligible = [
             message
             for message in messages
-            if message.role in _ALLOWED_ROLES
+            if message.role in _MEMORY_ROLES
             and message.text.strip()
             and not _is_provider_attributed(message)
         ]
@@ -1056,7 +1058,7 @@ def _is_provider_attributed(message: Message) -> bool:
 def _message_from_document(document: Mapping[str, Any]) -> Message:
     role = document.get("role")
     content = document.get("content")
-    if role not in _ALLOWED_ROLES or not isinstance(content, str):
+    if role not in _MEMORY_ROLES or not isinstance(content, str):
         raise MongoDBMappingError("Memory result requires a supported role and text content.")
     properties: dict[str, Any] = {"_memory_id": str(document.get("_id", ""))}
     session_id = document.get("session_id")
@@ -1083,7 +1085,7 @@ def _message_from_document(document: Mapping[str, Any]) -> Message:
 def _metadata_from_document(document: Mapping[str, Any]) -> MemoryMetadata:
     role = document.get("role")
     created_at = document.get("created_at")
-    if role not in _ALLOWED_ROLES or not isinstance(created_at, datetime):
+    if role not in _METADATA_ROLES or not isinstance(created_at, datetime):
         raise MongoDBMappingError("Memory metadata requires a supported role and UTC timestamp.")
     return MemoryMetadata(
         memory_id=str(document["_id"]),
