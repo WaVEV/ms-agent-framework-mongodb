@@ -68,6 +68,7 @@ class FakeCollection:
         self.documents: list[dict[str, Any]] = []
         self.sequence = 0
         self.find_filter: dict[str, Any] | None = None
+        self.find_collation: dict[str, Any] | None = None
         self.cursor: FakeCursor | None = None
         self.deleted_filters: list[dict[str, Any]] = []
         self.created_indexes: list[tuple[Any, dict[str, Any]]] = []
@@ -97,19 +98,19 @@ class FakeCollection:
         self.documents.append(document)
         return Result()
 
-    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> FakeCursor:
+    def find(
+        self,
+        query: dict[str, Any],
+        *,
+        sort: list[tuple[str, int]],
+        limit: int,
+        collation: dict[str, Any],
+    ) -> FakeCursor:
         if self.fail_reads:
             raise ConnectionFailure("private-host.invalid")
         self.find_filter = query
-        matching = [
-            document
-            for document in self.documents
-            if all(
-                document.get(key) == value
-                for key, value in query.items()
-                if not isinstance(value, dict)
-            )
-        ]
+        self.find_collation = collation
+        matching = [document for document in self.documents if matches_query(document, query)]
         self.cursor = FakeCursor(matching).sort(*sort[0]).limit(limit)
         return self.cursor
 
@@ -209,11 +210,15 @@ def matches_query(document: dict[str, Any], query: dict[str, Any]) -> bool:
                 return False
             continue
         if isinstance(value, dict):
+            if "$eq" in value and document.get(key) != value["$eq"]:
+                return False
             if "$exists" in value and (key in document) is not value["$exists"]:
                 return False
             if "$type" in value:
                 expected_type = cast(dict[str, object], value)["$type"]
                 if expected_type in (10, "null") and document.get(key, object()) is not None:
+                    return False
+                if expected_type == "string" and not isinstance(document.get(key), str):
                     return False
             continue
         if document.get(key) != value:
@@ -422,6 +427,7 @@ async def test_latest_n_is_queried_descending_then_returned_chronologically() ->
     assert collection.find_filter is not None
     assert collection.cursor.sort_call == ("sequence", -1)
     assert collection.cursor.limit_call == 2
+    assert collection.find_collation == {"locale": "simple"}
     assert collection.find_filter == {
         "_kind": "message",
         "scope_discriminator": collection.find_filter["scope_discriminator"],
@@ -599,10 +605,24 @@ async def test_regular_indexes_are_created_only_by_explicit_operation() -> None:
         "history_scoped_message_unique",
         "history_scoped_sequence",
         "history_expiration_ttl",
+        "history_legacy_scope",
         "history_reservation_ttl",
     )
     assert collection.created_indexes[0][1]["unique"] is True
     assert collection.created_indexes[2][1]["expireAfterSeconds"] == 0
+    assert collection.created_indexes[3] == (
+        [
+            ("session_id", 1),
+            ("tenant_id", 1),
+            ("application_id", 1),
+            ("agent_id", 1),
+            ("user_id", 1),
+        ],
+        {
+            "name": "history_legacy_scope",
+            "partialFilterExpression": {"_kind": "message", "schema_version": 1},
+        },
+    )
     collection.regular_indexes = [
         {"key": dict(keys), **definition} for keys, definition in collection.created_indexes
     ]
@@ -865,7 +885,10 @@ async def test_scope_discriminator_is_required_at_every_mongodb_boundary() -> No
         query["scope_discriminator"] == discriminator for query in collection.counter_filters
     )
     assert collection.find_filter is not None
-    assert collection.find_filter["scope_discriminator"] == discriminator
+    assert collection.find_filter["scope_discriminator"] == {
+        "$eq": discriminator,
+        "$type": "string",
+    }
     assert all(
         query["scope_discriminator"] == discriminator for query in collection.deleted_filters
     )
@@ -875,6 +898,7 @@ async def test_scope_discriminator_is_required_at_every_mongodb_boundary() -> No
     assert all(
         definition["partialFilterExpression"]["scope_discriminator"] == {"$type": "string"}
         for _keys, definition in collection.created_indexes
+        if definition["name"] != "history_legacy_scope"
     )
 
 
