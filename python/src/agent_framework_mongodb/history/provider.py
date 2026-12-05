@@ -38,6 +38,9 @@ from ..errors import (
 MongoDocument = dict[str, Any]
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
+_SCOPE_DIMENSIONS = ("tenant_id", "application_id", "agent_id", "user_id")
+_LEGACY_SCOPE_INDEX_NAME = "history_legacy_scope"
+_LEGACY_SCOPE_INDEX_KEYS = tuple((name, ASCENDING) for name in ("session_id", *_SCOPE_DIMENSIONS))
 
 
 def _scope_value(value: object, name: str) -> str | None:
@@ -102,7 +105,7 @@ class MongoDBHistoryProviderOptions:
             raise MongoDBConfigurationError(
                 f"max_document_size_bytes must be between 1 and {MAX_BSON_DOCUMENT_SIZE}."
             )
-        for name in ("tenant_id", "application_id", "agent_id", "user_id"):
+        for name in _SCOPE_DIMENSIONS:
             object.__setattr__(self, name, _scope_value(getattr(self, name), name))
         object.__setattr__(
             self,
@@ -206,10 +209,7 @@ class MongoDBHistoryProvider(HistoryProvider):
             raise MongoDBConfigurationError(
                 "The requested session_id does not match this provider's authorized session."
             )
-        dimensions = {
-            name: getattr(self.options, name)
-            for name in ("tenant_id", "application_id", "agent_id", "user_id")
-        }
+        dimensions = {name: getattr(self.options, name) for name in _SCOPE_DIMENSIONS}
         scope: MongoDocument = {
             "scope_discriminator": _canonical_hash({"version": 1, "dimensions": dimensions}),
             **dimensions,
@@ -289,7 +289,11 @@ class MongoDBHistoryProvider(HistoryProvider):
 
     async def _get_messages(self, scope: MongoDocument) -> list[Message]:
         await self._reject_legacy_scope(scope)
-        query: MongoDocument = {"_kind": "message", **scope}
+        query: MongoDocument = {
+            "_kind": "message",
+            **scope,
+            "scope_discriminator": {"$eq": scope["scope_discriminator"], "$type": "string"},
+        }
         if self.options.max_age is not None:
             query["created_at"] = {
                 "$gte": datetime.now(UTC) - self.options.max_age,
@@ -298,6 +302,7 @@ class MongoDBHistoryProvider(HistoryProvider):
             query,
             sort=[("sequence", DESCENDING)],
             limit=self.options.max_messages,
+            collation={"locale": "simple"},
         )
         documents = await cursor.to_list(length=self.options.max_messages)
         documents.reverse()
@@ -311,7 +316,7 @@ class MongoDBHistoryProvider(HistoryProvider):
             "scope_discriminator": {"$exists": False},
             "session_id": scope["session_id"],
         }
-        for name in ("tenant_id", "application_id", "agent_id", "user_id"):
+        for name in _SCOPE_DIMENSIONS:
             value = scope[name]
             if value is None:
                 absent_dimension_clauses.append(
@@ -596,7 +601,7 @@ class MongoDBHistoryProvider(HistoryProvider):
 
     @instrument("indexing", "ensure_index")
     async def ensure_indexes(self) -> tuple[str, ...]:
-        """Explicitly create regular uniqueness, ordering, and optional TTL indexes."""
+        """Explicitly create regular History indexes and the optional retention index."""
         scope_keys = [
             ("scope_discriminator", ASCENDING),
             ("session_id", ASCENDING),
@@ -636,6 +641,15 @@ class MongoDBHistoryProvider(HistoryProvider):
                     },
                 )
             )
+        definitions.append(
+            (
+                list(_LEGACY_SCOPE_INDEX_KEYS),
+                {
+                    "name": _LEGACY_SCOPE_INDEX_NAME,
+                    "partialFilterExpression": {"_kind": "message", "schema_version": 1},
+                },
+            )
+        )
         definitions.append(
             (
                 [("expires_at", ASCENDING)],
@@ -745,6 +759,21 @@ class MongoDBHistoryProvider(HistoryProvider):
                     "Regular index 'history_expiration_ttl' has an incompatible "
                     "expireAfterSeconds value; recreate it with ensure_indexes()."
                 )
+        legacy_scope = by_name.get(_LEGACY_SCOPE_INDEX_NAME)
+        if legacy_scope is None:
+            raise MongoDBIndexMissingError(
+                f"Regular index '{_LEGACY_SCOPE_INDEX_NAME}' does not exist; create it explicitly."
+            )
+        if (
+            _index_keys(legacy_scope) != _LEGACY_SCOPE_INDEX_KEYS
+            or legacy_scope.get("unique", False) is not False
+            or legacy_scope.get("partialFilterExpression")
+            != {"_kind": "message", "schema_version": 1}
+        ):
+            raise MongoDBIndexMismatchError(
+                f"Regular index '{_LEGACY_SCOPE_INDEX_NAME}' has incompatible keys, uniqueness, "
+                "or partialFilterExpression; recreate it with ensure_indexes()."
+            )
         reservation_ttl = by_name.get("history_reservation_ttl")
         if reservation_ttl is None:
             raise MongoDBIndexMissingError(
