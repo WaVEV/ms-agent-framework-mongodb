@@ -123,7 +123,11 @@ class FakeCollection:
         if self.fail_reads:
             raise ConnectionFailure("sensitive-host.invalid")
         self.aggregate_pipeline = pipeline
-        return FakeCursor(self.aggregate_documents)
+        candidates = self.aggregate_documents[: pipeline[0]["$vectorSearch"]["limit"]]
+        excluded_role = pipeline[1]["$match"]["role"]["$ne"]
+        return FakeCursor(
+            [document for document in candidates if document.get("role") != excluded_role]
+        )
 
     async def insert_many(self, documents: list[dict[str, Any]], *, ordered: bool) -> Result:
         assert ordered is False
@@ -910,6 +914,8 @@ async def test_legacy_system_memory_is_omitted_from_search_and_chat_client() -> 
     assert [message.text for message in await memory.search("preference")] == [
         "remembered preference"
     ]
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[1] == {"$match": {"role": {"$ne": "system"}}}
 
     class RecordingClient:
         additional_properties: dict[str, Any] = {}
