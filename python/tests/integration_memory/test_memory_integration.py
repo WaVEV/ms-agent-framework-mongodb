@@ -84,6 +84,17 @@ async def test_memory_storage_retrieval_and_targeted_cleanup(
             ],
             session_id="session-b",
         )
+        await client[database_name][collection_name].insert_one(
+            {
+                "_id": "legacy-system",
+                "role": "system",
+                "content": "Legacy configuration note about blue.",
+                "created_at": datetime.now(UTC),
+                "content_embedding": [1.0, 0.0, 0.0],
+                "application_id": "integration-memory",
+                "user_id": "user-a",
+            }
+        )
         await provider.ensure_vector_search_index(wait_until_ready=True, timeout=120)
         results = await provider.search("blue", exact=True, max_results=10)
         assert [message.text for message in results] == ["Remember that blue is preferred."]

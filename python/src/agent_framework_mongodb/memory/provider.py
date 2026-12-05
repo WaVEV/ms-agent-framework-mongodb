@@ -270,6 +270,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             vector_stage["numCandidates"] = max(self.num_candidates, limit)
         pipeline: list[MongoDocument] = [
             {"$vectorSearch": vector_stage},
+            {"$match": {"role": {"$ne": "system"}}},
             {
                 "$project": {
                     "_id": 1,
@@ -290,11 +291,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             raise
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, operation="retrieval") from exc
-        return [
-            _message_from_document(document)
-            for document in documents
-            if document.get("role") != "system"
-        ]
+        return [_message_from_document(document) for document in documents]
 
     @instrument("memory", "persist")
     async def store(
