@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import Awaitable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
 import pytest
@@ -176,10 +176,10 @@ class FakeCollection:
             return FakeCursor(self.replay_documents)
         self.find_filter = query
         self.find_projection = projection
+        assert sort is not None and sort == [("_id", 1)]
+        field, direction = sort[0]
         cursor = FakeCursor(self.metadata_documents)
-        if sort is not None:
-            cursor.sort(*sort[0])
-        return cursor.limit(limit)
+        return cursor.sort(field, direction).limit(limit)
 
     async def list_search_indexes(self, *, name: str) -> FakeCursor:
         del name
@@ -472,6 +472,67 @@ async def test_no_message_id_reuses_pending_retry_id_then_advances_after_success
 
     assert retry_id == failed_id
     assert later_run_id != retry_id
+
+
+async def test_store_embeds_and_persists_only_accepted_transformed_text() -> None:
+    collection = FakeCollection()
+    embeddings = FakeEmbeddingGenerator()
+    seen: list[str] = []
+
+    def transform(message: Message) -> str | None:
+        seen.append(message.text)
+        return {
+            "long original text": "café",
+            "expand": "longer",
+            "blank": " ",
+        }.get(message.text)
+
+    memory = provider(collection, embeddings, memory_transform=transform, max_memory_chars=4)
+    source = Message("user", ["long original text"], message_id="source", author_name="Ada")
+    blocked = [Message("user", [text]) for text in ("expand", "blank", "discard")]
+    assert (
+        await memory.store(
+            [source, *blocked, Message("tool", ["tool"]), Message("user", [" "])],
+            session_id="session-1",
+        )
+        == 1
+    )
+    assert seen == ["long original text", "expand", "blank", "discard"]
+    assert embeddings.calls == [["café"]]
+    assert len(collection.inserted) == 1
+    document = collection.inserted[0]
+    assert document["content"] == "café"
+    assert document["message_id"] == "source"
+    assert document["author_name"] == "Ada"
+    assert document["role"] == "user"
+    assert document["session_id"] == "session-1"
+    assert source.text == "long original text"
+
+    assert await memory.store(blocked) == 0
+    assert embeddings.calls == [["café"]]
+    assert len(collection.insert_attempts) == 1
+
+
+async def test_transformed_retry_reuses_original_batch_and_message_identity() -> None:
+    collection = FakeCollection()
+    state: dict[str, Any] = {}
+    messages = [Message("user", ["skip"]), Message("user", ["pending"])]
+    collection.fail_writes = True
+    with pytest.raises(MongoDBPersistenceError):
+        await provider(collection).store(messages, state=state)
+    original_id = collection.insert_attempts[-1][1]["_id"]
+
+    # The original ordinal and text identify the retry even after enabling a write policy.
+    collection.fail_writes = False
+
+    def transform(message: Message) -> str | None:
+        return None if message.text == "skip" else "approved"
+
+    memory = provider(collection, memory_transform=transform)
+    assert await memory.store(messages, state=state) == 1
+    assert collection.inserted[0]["_id"] == original_id
+    assert collection.inserted[0]["content"] == "approved"
+    assert state == {}
 
 
 async def test_expected_id_duplicate_confirms_scoped_replay_before_success() -> None:
@@ -957,9 +1018,17 @@ async def test_after_run_default_fail_open_and_configurable_fail_fast() -> None:
         )
 
 
-async def test_after_run_stores_only_input_and_response_text() -> None:
+@pytest.mark.parametrize("transform_enabled", [False, True])
+async def test_after_run_stores_only_input_and_response_text(transform_enabled: bool) -> None:
     collection = FakeCollection()
-    memory = provider(collection)
+    embeddings = FakeEmbeddingGenerator()
+
+    def transform(message: Message) -> str:
+        return message.text.upper()
+
+    memory = provider(
+        collection, embeddings, memory_transform=transform if transform_enabled else None
+    )
     context = SessionContext(
         session_id="session-1",
         input_messages=[
@@ -982,10 +1051,9 @@ async def test_after_run_stores_only_input_and_response_text() -> None:
 
     await memory.after_run(agent=object(), session=AgentSession(), context=context, state={})
 
-    assert [document["content"] for document in collection.inserted] == [
-        "input",
-        "response",
-    ]
+    expected = ["INPUT", "RESPONSE"] if transform_enabled else ["input", "response"]
+    assert [document["content"] for document in collection.inserted] == expected
+    assert embeddings.calls == [expected]
 
 
 async def test_scoped_deletion_and_bounded_metadata_pagination() -> None:
@@ -1019,6 +1087,59 @@ async def test_scoped_deletion_and_bounded_metadata_pagination() -> None:
 
     with pytest.raises(MongoDBConfigurationError, match="page_size"):
         await memory.list_metadata(page_size=101)
+
+
+@pytest.mark.parametrize("user_id", ["user-1", None])
+async def test_content_listing_and_origin_deletion_keep_exact_scope(user_id: str | None) -> None:
+    collection = FakeCollection()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    collection.metadata_documents = [
+        {"_id": "a", "role": "user", "created_at": now, "content": "first", "message_id": "source"},
+        {"_id": "b", "role": "assistant", "created_at": now, "content": "second"},
+    ]
+    memory = provider(collection, user_id=user_id)
+    scope = {"application_id": "app-1", "agent_id": None, "user_id": user_id, "session_id": "s"}
+
+    page = await memory.list_memories(page_size=1, session_id="s")
+    assert [(m.memory_id, m.message_id, m.text) for m in page.items] == [("a", "source", "first")]
+    assert page.next_cursor == "a"
+    assert collection.find_filter == scope
+    assert collection.find_projection is not None
+    assert collection.find_projection["content"] == collection.find_projection["message_id"] == 1
+    assert "content_embedding" not in collection.find_projection
+
+    collection.metadata_documents.pop(0)
+    page = await memory.list_memories(page_size=1, cursor=page.next_cursor, session_id="s")
+    assert [(m.memory_id, m.message_id, m.text) for m in page.items] == [("b", None, "second")]
+    assert page.next_cursor is None
+    assert collection.find_filter == {**scope, "_id": {"$gt": "a"}}
+
+    assert await memory.delete_by_message_id("source", session_id="s") == 2
+    assert collection.deleted_filter == {**scope, "message_id": "source"}
+    end = now + timedelta(seconds=1)
+    offset = timezone(timedelta(hours=-3))
+    assert (
+        await memory.delete_by_time_range(
+            now.astimezone(offset) + timedelta(microseconds=1),
+            end + timedelta(microseconds=1),
+            session_id="s",
+        )
+        == 2
+    )
+    assert collection.deleted_filter == {
+        **scope,
+        "created_at": {
+            "$gte": now + timedelta(milliseconds=1),
+            "$lt": end + timedelta(milliseconds=1),
+        },
+    }
+
+    with pytest.raises(MongoDBConfigurationError, match="timezone-aware"):
+        await memory.delete_by_time_range(now.replace(tzinfo=None), end)
+    with pytest.raises(MongoDBConfigurationError, match="earlier"):
+        await memory.delete_by_time_range(end, now)
+    with pytest.raises(MongoDBConfigurationError, match="message_id"):
+        await memory.delete_by_message_id(" ")
 
 
 async def test_explicit_search_and_regular_index_operations_remain_separate() -> None:
@@ -1100,6 +1221,9 @@ def test_options_are_bounded_and_no_operation_provisions_indexes() -> None:
         ("max_results", True),
         ("num_candidates", 30.0),
         ("num_candidates", True),
+        ("max_memory_chars", 3.0),
+        ("max_memory_chars", True),
+        ("max_memory_chars", 0),
     ],
 )
 def test_constructor_integer_limits_reject_non_integers(
@@ -1107,12 +1231,7 @@ def test_constructor_integer_limits_reject_non_integers(
     value: object,
 ) -> None:
     with pytest.raises(MongoDBConfigurationError, match=option_name):
-        if option_name == "vector_dimensions":
-            provider(FakeCollection(), vector_dimensions=cast(Any, value))
-        elif option_name == "max_results":
-            provider(FakeCollection(), max_results=cast(Any, value))
-        else:
-            provider(FakeCollection(), num_candidates=cast(Any, value))
+        provider(FakeCollection(), **{option_name: cast(Any, value)})
 
 
 @pytest.mark.parametrize("value", [1.5, True])

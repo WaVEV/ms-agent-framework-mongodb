@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Awaitable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from agent_framework import Embedding, GeneratedEmbeddings, Message
 from pymongo import AsyncMongoClient
+from pymongo.asynchronous.collection import AsyncCollection
 
 from agent_framework_mongodb import MongoDBMemoryContextProvider
 
@@ -32,6 +33,21 @@ class IntegrationEmbeddingGenerator:
     ) -> Awaitable[GeneratedEmbeddings[list[float], Any]]:
         del options
         return self._generate(values)
+
+
+def _memory_provider(
+    collection: AsyncCollection[dict[str, Any]],
+    *,
+    application_id: str | None,
+    user_id: str | None = None,
+) -> MongoDBMemoryContextProvider:
+    return MongoDBMemoryContextProvider(
+        IntegrationEmbeddingGenerator(),
+        collection=collection,
+        vector_dimensions=3,
+        application_id=application_id,
+        user_id=user_id,
+    )
 
 
 @pytest.fixture
@@ -108,6 +124,48 @@ async def test_memory_storage_retrieval_and_targeted_cleanup(
         await client.close()
 
 
+async def test_content_administration_preserves_other_users(
+    mongodb_settings: tuple[str, str],
+) -> None:
+    uri, database_name = mongodb_settings
+    collection_name = f"af_memory_test_{uuid.uuid4().hex}"
+    async with AsyncMongoClient[dict[str, Any]](uri) as client:
+        collection = client[database_name][collection_name]
+        first = _memory_provider(collection, application_id="app", user_id="first")
+        other = _memory_provider(collection, application_id="app", user_id="other")
+        shared = _memory_provider(collection, application_id="app")
+        try:
+            start = datetime.now(UTC) - timedelta(seconds=1)
+            for memory in (first, other, shared):
+                assert (
+                    await memory.store(
+                        [Message("user", [memory.user_id or "shared"], message_id="same-id")],
+                        session_id="same-session",
+                    )
+                    == 1
+                )
+                assert await memory.store([Message("user", ["legacy"])]) == 1
+            end = datetime.now(UTC) + timedelta(seconds=1)
+
+            for memory in (first, other, shared):
+                page = await memory.list_memories(session_id="same-session")
+                assert [(item.text, item.message_id) for item in page.items] == [
+                    (memory.user_id or "shared", "same-id")
+                ]
+
+            assert await first.delete_by_message_id("same-id", session_id="same-session") == 1
+            assert await shared.delete_by_time_range(start, end) == 2
+            assert [
+                (item.text, item.message_id) for item in (await first.list_memories()).items
+            ] == [("legacy", None)]
+            assert {item.text for item in (await other.list_memories()).items} == {
+                "other",
+                "legacy",
+            }
+        finally:
+            await collection.drop()
+
+
 async def test_exact_memory_scope_preserves_existing_sparse_documents(
     mongodb_settings: tuple[str, str],
 ) -> None:
@@ -115,25 +173,9 @@ async def test_exact_memory_scope_preserves_existing_sparse_documents(
     collection_name = f"af_memory_test_{uuid.uuid4().hex}"
     async with AsyncMongoClient[dict[str, Any]](uri) as client:
         collection = client[database_name][collection_name]
-        app = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            application_id="app",
-        )
-        user = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            application_id="app",
-            user_id="user-a",
-        )
-        user_without_app = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            user_id="user-a",
-        )
+        app = _memory_provider(collection, application_id="app")
+        user = _memory_provider(collection, application_id="app", user_id="user-a")
+        user_without_app = _memory_provider(collection, application_id=None, user_id="user-a")
         scopes = {
             "shared-a": {"application_id": "app", "session_id": "session-a"},
             "shared-b": {"application_id": "app", "session_id": "session-b", "user_id": None},
