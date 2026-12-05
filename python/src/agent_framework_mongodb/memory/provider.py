@@ -1045,8 +1045,8 @@ def _message_from_document(document: Mapping[str, Any]) -> Message:
     created_at = document.get("created_at")
     if isinstance(created_at, datetime):
         if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=timezone.utc)
-        properties["_memory_stored_at"] = created_at.astimezone(timezone.utc).isoformat()
+            created_at = created_at.replace(tzinfo=UTC)
+        properties["_memory_stored_at"] = created_at.astimezone(UTC).isoformat()
     return Message(
         role,
         [content],
