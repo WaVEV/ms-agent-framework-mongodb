@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from agent_framework import Embedding, GeneratedEmbeddings, Message
 from pymongo import AsyncMongoClient
+from pymongo.asynchronous.collection import AsyncCollection
 
 from agent_framework_mongodb import MongoDBMemoryContextProvider
 
@@ -32,6 +33,21 @@ class IntegrationEmbeddingGenerator:
     ) -> Awaitable[GeneratedEmbeddings[list[float], Any]]:
         del options
         return self._generate(values)
+
+
+def _memory_provider(
+    collection: AsyncCollection[dict[str, Any]],
+    *,
+    application_id: str | None,
+    user_id: str | None = None,
+) -> MongoDBMemoryContextProvider:
+    return MongoDBMemoryContextProvider(
+        IntegrationEmbeddingGenerator(),
+        collection=collection,
+        vector_dimensions=3,
+        application_id=application_id,
+        user_id=user_id,
+    )
 
 
 @pytest.fixture
@@ -115,17 +131,9 @@ async def test_content_administration_preserves_other_users(
     collection_name = f"af_memory_test_{uuid.uuid4().hex}"
     async with AsyncMongoClient[dict[str, Any]](uri) as client:
         collection = client[database_name][collection_name]
-
-        def provider(user_id: str | None) -> MongoDBMemoryContextProvider:
-            return MongoDBMemoryContextProvider(
-                IntegrationEmbeddingGenerator(),
-                collection=collection,
-                vector_dimensions=3,
-                application_id="app",
-                user_id=user_id,
-            )
-
-        first, other, shared = provider("first"), provider("other"), provider(None)
+        first = _memory_provider(collection, application_id="app", user_id="first")
+        other = _memory_provider(collection, application_id="app", user_id="other")
+        shared = _memory_provider(collection, application_id="app")
         try:
             start = datetime.now(UTC) - timedelta(seconds=1)
             for memory in (first, other, shared):
@@ -165,25 +173,9 @@ async def test_exact_memory_scope_preserves_existing_sparse_documents(
     collection_name = f"af_memory_test_{uuid.uuid4().hex}"
     async with AsyncMongoClient[dict[str, Any]](uri) as client:
         collection = client[database_name][collection_name]
-        app = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            application_id="app",
-        )
-        user = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            application_id="app",
-            user_id="user-a",
-        )
-        user_without_app = MongoDBMemoryContextProvider(
-            IntegrationEmbeddingGenerator(),
-            collection=collection,
-            vector_dimensions=3,
-            user_id="user-a",
-        )
+        app = _memory_provider(collection, application_id="app")
+        user = _memory_provider(collection, application_id="app", user_id="user-a")
+        user_without_app = _memory_provider(collection, application_id=None, user_id="user-a")
         scopes = {
             "shared-a": {"application_id": "app", "session_id": "session-a"},
             "shared-b": {"application_id": "app", "session_id": "session-b", "user_id": None},
