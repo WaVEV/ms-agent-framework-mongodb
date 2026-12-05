@@ -177,10 +177,10 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "agent_id": self.agent_id,
             "user_id": self.user_id,
         }
-        if not any(scope.values()):
-            raise MongoDBConfigurationError("A durable authorization scope is required.")
         if session_id is not None:
             scope["session_id"] = _require_non_empty(session_id, option_name="session_id")
+        if all(value is None for value in scope.values()):
+            raise MongoDBConfigurationError("A durable authorization scope is required.")
         return scope
 
     def _scope_filter(

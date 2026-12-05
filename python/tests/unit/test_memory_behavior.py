@@ -285,6 +285,28 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert "numCandidates" not in stage
 
 
+async def test_search_allows_session_when_durable_scope_is_unset_after_construction() -> None:
+    collection = FakeCollection()
+    memory = provider(collection)
+    memory.application_id = memory.agent_id = memory.user_id = None
+
+    with pytest.raises(MongoDBConfigurationError, match="durable authorization scope"):
+        await memory.search("blue")
+    assert collection.aggregate_pipeline is None
+
+    await memory.search("blue", session_id="session-1")
+
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[0]["$vectorSearch"]["filter"] == {
+        "session_id": "session-1",
+        "$and": [
+            {"$or": [{"application_id": None}, {"application_id": {"$exists": False}}]},
+            {"$or": [{"agent_id": None}, {"agent_id": {"$exists": False}}]},
+            {"$or": [{"user_id": None}, {"user_id": {"$exists": False}}]},
+        ],
+    }
+
+
 async def test_omitted_user_warns_and_preserves_sparse_storage_identity(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
