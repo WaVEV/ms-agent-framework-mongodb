@@ -39,6 +39,7 @@ from agent_framework_mongodb import (
     MongoDBIndexMismatchError,
     MongoDBIndexMissingError,
     MongoDBMappingError,
+    MongoDBPersistenceError,
     MongoDBSerializationError,
     MongoDBTransientPersistenceError,
     MongoDBTransientRetrievalError,
@@ -485,6 +486,27 @@ def test_checkpoint_storage_uses_exact_public_framework_contract() -> None:
     assert CheckpointStorage in type(storage).__mro__
     assert MongoDBCheckpointStorage.save.__annotations__["checkpoint"] == "WorkflowCheckpoint"
     assert MongoDBCheckpointStorage.load.__annotations__["checkpoint_id"] == "CheckpointID"
+
+
+async def test_checkpoint_just_below_bson_limit_is_saved() -> None:
+    collection = FakeCollection()
+    storage = MongoDBCheckpointStorage(cast(Any, collection), options=options())
+    original = checkpoint("checkpoint-size")
+    original.state["attachment"] = b"x" * (16 * 1024 * 1024 - 4096)
+
+    assert await storage.save(original) == original.checkpoint_id
+    assert len(checkpoint_documents(collection)) == 1
+
+
+async def test_oversized_checkpoint_is_rejected_before_allocating_sequence() -> None:
+    collection = FakeCollection()
+    storage = MongoDBCheckpointStorage(cast(Any, collection), options=options())
+    original = checkpoint("checkpoint-size")
+    original.state["attachment"] = b"x" * (16 * 1024 * 1024)
+
+    with pytest.raises(MongoDBPersistenceError, match="limit 16777216 bytes"):
+        await storage.save(original)
+    assert collection.documents == []
 
 
 @pytest.mark.asyncio
