@@ -839,12 +839,6 @@ async def test_before_run_injects_attributed_cross_session_memory() -> None:
             "original_role": "assistant",
             "quoted_text": remembered_text,
         },
-        {
-            "source_session": None,
-            "stored_at": None,
-            "original_role": "system",
-            "quoted_text": "earlier system text",
-        },
     ]
     assert injected.additional_properties["_attribution"] == {
         "source_id": memory.source_id,
