@@ -89,6 +89,10 @@ class MongoDBRAGProvider:
         retrieval_timeout: float | None = None,
     ) -> None:
         """Initialize without contacting MongoDB or provisioning an index."""
+        if options.automated_embedding_model is not None and embedding_generator is not None:
+            raise MongoDBConfigurationError(
+                "automated_embedding_model cannot be used with embedding_generator."
+            )
         self.options = options
         self.embedding_generator = embedding_generator
         self.database_name = _non_empty(database_name, "database_name")
@@ -115,6 +119,7 @@ class MongoDBRAGProvider:
                 self.collection_name = actual_collection_name
         elif (
             options.mode is not MongoDBSearchMode.FULL_TEXT
+            and options.automated_embedding_model is None
             and embedding_generator is None
             and mongo_client is None
         ):
@@ -153,6 +158,23 @@ class MongoDBRAGProvider:
             raise
         except Exception as exc:
             raise MongoDBEmbeddingGenerationError("Query embedding generation failed.") from exc
+
+    @property
+    def _vector_search_path(self) -> str:
+        if self.options.automated_embedding_model is not None:
+            return self.options.automated_embedding_field or self.options.text_fields[0]
+        return self.options.vector_field
+
+    async def _vector_query(self, query: str) -> MongoDocument:
+        if self.options.automated_embedding_model is not None:
+            return {"query": {"text": query}}
+        return {"queryVector": list(await self._embed(query))}
+
+    def _vector_probe_query(self) -> MongoDocument:
+        if self.options.automated_embedding_model is not None:
+            return {"query": {"text": "search capability probe"}}
+        dimensions = cast(int, self.options.vector_dimensions)
+        return {"queryVector": [1.0, *([0.0] * (dimensions - 1))]}
 
     @instrument(
         "rag",
@@ -218,11 +240,10 @@ class MongoDBRAGProvider:
             await self._validate_effective_vector_search_index(retrieval_filter)
             await self._validate_effective_search_index(retrieval_filter)
             await self.validate_capabilities()
-            vector = await self._embed(query)
             hybrid_vector_stage: MongoDocument = {
                 "index": self.options.vector_index_name,
-                "path": self.options.vector_field,
-                "queryVector": list(vector),
+                "path": self._vector_search_path,
+                **await self._vector_query(query),
                 "numCandidates": effective.num_candidates,
                 "limit": effective.num_candidates,
             }
@@ -330,11 +351,10 @@ class MongoDBRAGProvider:
         await self._validate_effective_vector_search_index(retrieval_filter)
         if self.options.mode is MongoDBSearchMode.VECTOR_ENN:
             await self.validate_capabilities()
-        vector = await self._embed(query)
         vector_stage: MongoDocument = {
             "index": self.options.vector_index_name,
-            "path": self.options.vector_field,
-            "queryVector": list(vector),
+            "path": self._vector_search_path,
+            **await self._vector_query(query),
             "limit": effective.top_k,
         }
         if self.options.mode is MongoDBSearchMode.VECTOR_ENN:
@@ -396,7 +416,6 @@ class MongoDBRAGProvider:
                     detected["deployment"] = "hello.serviceId-present"
                 else:
                     detected["deployment"] = "hello.response-received"
-            probe_vector = [1.0, *([0.0] * (cast(int, self.options.vector_dimensions) - 1))]
             await database.command(
                 {
                     "explain": {
@@ -405,8 +424,8 @@ class MongoDBRAGProvider:
                             {
                                 "$vectorSearch": {
                                     "index": self.options.vector_index_name,
-                                    "path": self.options.vector_field,
-                                    "queryVector": probe_vector,
+                                    "path": self._vector_search_path,
+                                    **self._vector_probe_query(),
                                     "exact": True,
                                     "limit": 1,
                                 }
@@ -470,7 +489,6 @@ class MongoDBRAGProvider:
 
         database = cast(Any, self.collection).database
         detected: dict[str, str] = {"driver": pymongo_version}
-        probe_vector = [1.0, *([0.0] * (cast(int, self.options.vector_dimensions) - 1))]
         probe_pipeline: list[MongoDocument] = [
             {
                 "$rankFusion": {
@@ -480,8 +498,8 @@ class MongoDBRAGProvider:
                                 {
                                     "$vectorSearch": {
                                         "index": self.options.vector_index_name,
-                                        "path": self.options.vector_field,
-                                        "queryVector": probe_vector,
+                                        "path": self._vector_search_path,
+                                        **self._vector_probe_query(),
                                         "numCandidates": 1,
                                         "limit": 1,
                                     }
@@ -571,11 +589,14 @@ class MongoDBRAGProvider:
             return _require_hybrid_capability(result, exc)
         except PyMongoError as exc:
             raise _translate_mongo_error(exc) from exc
-        return CapabilityResult(
+        result = CapabilityResult(
             name="hybrid_rrf",
             supported=True,
             detected_values=detected,
         )
+        if self.options.automated_embedding_model is not None:
+            self._capability_cache = (now + self.capability_cache_ttl, result, None)
+        return result
 
     async def _hydrate_parents(
         self,
@@ -848,16 +869,20 @@ class MongoDBRAGProvider:
     ) -> VectorIndexManager:
         if self.collection is None:
             raise MongoDBCapabilityError("MongoDB collection is not configured.")
-        if self.options.vector_index_name is None or self.options.vector_dimensions is None:
+        if (
+            self.options.mode is MongoDBSearchMode.FULL_TEXT
+            or self.options.vector_index_name is None
+        ):
             raise MongoDBCapabilityError(
                 "MongoDB Vector Search index management is unavailable in this RAG mode."
             )
         expected = VectorIndexDefinition(
             name=self.options.vector_index_name,
-            path=self.options.vector_field,
+            path=self._vector_search_path,
             dimensions=self.options.vector_dimensions,
             similarity=self.options.similarity,
             filter_paths=tuple(sorted(_filter_paths(expression))),
+            automated_embedding_model=self.options.automated_embedding_model,
         )
         return VectorIndexManager(cast(Any, self.collection), expected)
 

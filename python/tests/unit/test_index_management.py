@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import runpy
 from collections.abc import Awaitable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from agent_framework_mongodb import (
     MongoDBRegularIndexDefinition,
     MongoDBSearchMode,
     MongoDBTimeoutError,
+    MongoDBVectorIndexDefinition,
 )
 
 
@@ -197,6 +199,79 @@ async def test_memory_vector_facade_reports_building_then_ready_and_drops_explic
 
     await provider.drop_vector_search_index()
     assert collection.dropped_search == ["agent_framework_memory"]
+
+
+async def test_automated_vector_index_creates_and_validates_model_path_and_filters() -> None:
+    collection = Collection()
+    provider = MongoDBMemoryContextProvider(
+        automated_embedding_model="voyage-4",
+        user_id="test-user",
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    accepted = await provider.create_vector_search_index()
+    definition = accepted.definition
+    assert isinstance(definition, MongoDBVectorIndexDefinition)
+    assert definition.automated_embedding_model == "voyage-4"
+    assert definition.dimensions is None
+    stored = collection.search_indexes[0]
+    assert stored["type"] == "vectorSearch"
+    fields = stored["latestDefinition"]["fields"]
+    assert fields[0] == {
+        "type": "autoEmbed",
+        "path": "content",
+        "modality": "text",
+        "model": "voyage-4",
+        "similarity": "cosine",
+    }
+    assert {field["path"] for field in fields[1:]} == {
+        "application_id",
+        "agent_id",
+        "user_id",
+        "session_id",
+    }
+
+    stored.update(status="READY", queryable=True)
+    fields[0].pop("similarity")  # Atlas can omit default settings in an index definition.
+    observed = replace(definition, filter_paths=tuple(sorted(definition.filter_paths)))
+    assert (await provider.validate_vector_search_index()).definition == observed
+    assert (await provider.list_vector_search_indexes())[0].definition == observed
+
+    fields[0]["model"] = "voyage-4-lite"
+    with pytest.raises(MongoDBIndexMismatchError, match="model or modality"):
+        await provider.validate_vector_search_index()
+    await provider.ensure_vector_search_index(wait_until_ready=False)
+    assert collection.updated == [(provider.index_name, definition.document())]
+
+    fields[0].update(model="voyage-4", path="somewhere_else")
+    with pytest.raises(MongoDBIndexMismatchError, match="path"):
+        await provider.validate_vector_search_index()
+    fields[0]["path"] = "content"
+    fields.pop()
+    with pytest.raises(MongoDBIndexMismatchError, match="missing required filter paths"):
+        await provider.validate_vector_search_index()
+
+
+@pytest.mark.parametrize("existing_automated", [False, True])
+async def test_memory_ensure_does_not_replace_an_index_from_the_other_embedding_mode(
+    existing_automated: bool,
+) -> None:
+    collection = Collection()
+    manual = memory(collection)
+    automated = MongoDBMemoryContextProvider(
+        automated_embedding_model="voyage-4",
+        application_id="app",
+        collection=collection,  # type: ignore[arg-type]
+    )
+    existing, target = (automated, manual) if existing_automated else (manual, automated)
+    await existing.create_vector_search_index()
+    collection.search_indexes[0].update(status="READY", queryable=True)
+
+    with pytest.raises(MongoDBIndexMismatchError, match="Use a different index name"):
+        await target.ensure_vector_search_index(wait_until_ready=False)
+
+    assert collection.updated == []
+    await existing.validate_vector_search_index()
 
 
 async def test_memory_regular_compound_and_ttl_indexes_are_separate_and_validated() -> None:

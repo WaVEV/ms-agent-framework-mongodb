@@ -77,6 +77,58 @@ Use separate identities:
 Runtime RAG is read-only. Public filters are typed and operator-limited; no
 model controls BSON, MongoDB field names, operators, index names, or pipelines.
 
+## Atlas Automated Embedding
+
+Set `automated_embedding_model` on `MongoDBMemoryContextProvider` or
+`MongoDBRAGProviderOptions` to use [a model supported by Atlas](https://www.mongodb.com/docs/vector-search/crud-embeddings/automated-embedding/models/).
+Omit `embedding_generator` and `vector_dimensions`. The model lives in the
+Vector Search index. MongoDB embeds the stored text and the text sent in queries.
+
+```python
+from agent_framework_mongodb import (
+    MongoDBMemoryContextProvider,
+    MongoDBRAGProvider,
+    MongoDBRAGProviderOptions,
+    MongoDBSearchMode,
+)
+
+model = "voyage-4"
+memory = MongoDBMemoryContextProvider(
+    automated_embedding_model=model,
+    connection_string=mongodb_uri,
+    user_id="user-123",
+    index_name="memory_auto_vector",
+)
+rag = MongoDBRAGProvider(
+    MongoDBRAGProviderOptions(
+        mode=MongoDBSearchMode.HYBRID_RRF,
+        automated_embedding_model=model,
+        vector_index_name="knowledge_auto_vector",
+        search_index_name="knowledge_text",
+    ),
+    connection_string=mongodb_uri,
+)
+```
+
+Memory indexes its `content` field. RAG uses the first entry in `text_fields`
+(`content` by default) for semantic retrieval. Set `automated_embedding_field`
+on RAG options to index a different text field. In hybrid mode the full-text
+branch uses the existing Search index on `text_fields`.
+
+Provision the `autoEmbed` indexes explicitly with
+`ensure_vector_search_index(wait_until_ready=True)` on both providers, and call
+`ensure_search_index(wait_until_ready=True)` for hybrid RAG. Use distinct index
+names for each embedding mode. `ensure_vector_search_index()` rejects an index
+configured for the other mode. Atlas generates embeddings for existing text
+when it builds the index. An explicit
+change to the model on an Atlas index rebuilds the index and regenerates its
+embeddings. Writes become searchable asynchronously. [Atlas model migration](https://www.mongodb.com/docs/voyageai/tutorials/migrate-embedding-model/)
+
+The [automated embedding quickstart](samples/README.md#automated-embedding)
+demonstrates Memory and hybrid RAG, including setup for the `:preview` Atlas
+Local image. To bring your own embeddings, continue supplying the generator and
+matching dimensions, with the connector for your model installed in your app.
+
 ## Index provisioning
 
 Run `samples\index_provisioning.py` under a dedicated provisioner identity to

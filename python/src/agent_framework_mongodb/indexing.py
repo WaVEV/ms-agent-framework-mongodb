@@ -21,28 +21,24 @@ class MongoDBIndexState(str, Enum):  # noqa: UP042
 
 @dataclass(frozen=True, slots=True)
 class MongoDBVectorIndexDefinition:
-    """Application-owned Vector Search definition."""
+    """Vector Search definition for client vectors or an automated embedding field."""
 
     name: str
     path: str
-    dimensions: int
+    dimensions: int | None
     similarity: str
     filter_paths: tuple[str, ...] = ()
     index_type: str = "vectorSearch"
+    automated_embedding_model: str | None = None
 
     def document(self) -> dict[str, object]:
         """Return the structured driver definition."""
-        return {
-            "fields": [
-                {
-                    "type": "vector",
-                    "path": self.path,
-                    "numDimensions": self.dimensions,
-                    "similarity": self.similarity,
-                },
-                *[{"type": "filter", "path": path} for path in self.filter_paths],
-            ]
-        }
+        field: dict[str, object] = {"path": self.path, "similarity": self.similarity}
+        if self.automated_embedding_model is None:
+            field.update(type="vector", numDimensions=self.dimensions)
+        else:
+            field.update(type="autoEmbed", modality="text", model=self.automated_embedding_model)
+        return {"fields": [field, *[{"type": "filter", "path": p} for p in self.filter_paths]]}
 
 
 @dataclass(frozen=True, slots=True)

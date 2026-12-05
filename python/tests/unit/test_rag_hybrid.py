@@ -18,6 +18,7 @@ from agent_framework_mongodb import (
     EqualFilter,
     GreaterThanOrEqualFilter,
     MongoDBCapabilityError,
+    MongoDBConfigurationError,
     MongoDBIndexMismatchError,
     MongoDBRAGContextProvider,
     MongoDBRAGParentOptions,
@@ -177,6 +178,90 @@ def document_keys(value: object) -> set[str]:
             result.update(document_keys(child))
         return result
     return set()
+
+
+async def test_automated_hybrid_uses_query_text_in_search_and_capability_probe() -> None:
+    collection = FakeCollection()
+    collection.search_indexes[0]["latestDefinition"]["fields"][0] = {
+        "type": "autoEmbed",
+        "path": "body.semantic_text",
+        "modality": "text",
+        "model": "voyage-4",
+    }
+    collection.documents = [{"_id": "guide-1", "content": "Rank fusion.", "_ragScore": 0.03}]
+    provider = MongoDBRAGProvider(
+        hybrid_options(
+            vector_dimensions=None,
+            automated_embedding_model="voyage-4",
+            automated_embedding_field="body.semantic_text",
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    assert [result.id for result in await provider.search("hybrid query")] == ["guide-1"]
+    pipelines = collection.pipelines[0][0]["$rankFusion"]["input"]["pipelines"]
+    vector = pipelines["vector"][0]["$vectorSearch"]
+    assert vector["path"] == "body.semantic_text"
+    assert vector["query"] == {"text": "hybrid query"}
+    assert "queryVector" not in vector
+    assert vector["filter"] == {"tenant_id": {"$eq": "tenant-a"}}
+    text = pipelines["text"][0]["$search"]["compound"]
+    assert text["must"] == [{"text": {"path": ["content"], "query": "hybrid query"}}]
+    assert text["filter"] == [{"equals": {"path": "tenant_id", "value": "tenant-a"}}]
+
+    explain = collection.database.command_calls[-1]
+    assert isinstance(explain, dict)
+    probe_pipelines = explain["explain"]["pipeline"][0]["$rankFusion"]["input"]["pipelines"]
+    probe_vector = probe_pipelines["vector"][0]["$vectorSearch"]
+    assert probe_vector["path"] == "body.semantic_text"
+    assert "text" in probe_vector["query"]
+    assert "queryVector" not in probe_vector
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.VECTOR_ENN])
+async def test_automated_vector_rag_uses_the_first_text_field(mode: MongoDBSearchMode) -> None:
+    collection = FakeCollection()
+    collection.search_indexes[0]["latestDefinition"]["fields"][0] = {
+        "type": "autoEmbed",
+        "path": "passage",
+        "modality": "text",
+        "model": "voyage-4",
+    }
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector",
+            text_fields=("passage", "title"),
+            automated_embedding_model="voyage-4",
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("vector query")
+    vector = collection.pipelines[0][0]["$vectorSearch"]
+    assert vector["path"] == "passage"
+    assert vector["query"] == {"text": "vector query"}
+    assert "queryVector" not in vector
+    if mode is MongoDBSearchMode.VECTOR_ENN:
+        assert vector["exact"] is True
+        explain = collection.database.command_calls[-1]
+        assert isinstance(explain, dict)
+        probe = explain["explain"]["pipeline"][0]["$vectorSearch"]
+        assert probe["exact"] is True
+        assert "text" in probe["query"]
+        assert "queryVector" not in probe
+    else:
+        assert vector["numCandidates"] == 50
+
+
+def test_automated_rag_rejects_manual_embedding_configuration() -> None:
+    with pytest.raises(MongoDBConfigurationError, match="vector_dimensions"):
+        hybrid_options(automated_embedding_model="voyage-4")
+    with pytest.raises(MongoDBConfigurationError, match="embedding_generator"):
+        MongoDBRAGProvider(
+            hybrid_options(automated_embedding_model="voyage-4", vector_dimensions=None),
+            embedding_generator=FakeEmbeddingGenerator(),
+        )
 
 
 async def test_hybrid_search_uses_native_rank_fusion_with_filters_in_both_inputs() -> None:

@@ -16,6 +16,7 @@ from agent_framework_mongodb import (
     MongoDBRAGParentOptions,
     MongoDBRAGProvider,
     MongoDBRAGProviderOptions,
+    MongoDBRAGResult,
     MongoDBSearchMode,
 )
 
@@ -199,3 +200,55 @@ async def test_hybrid_rrf_deduplicates_weights_and_excludes_cross_tenant_candida
         await text_favored.close()
         await parent_search.close()
         await client.close()
+
+
+async def test_automated_hybrid_rrf_queries_text_and_preserves_tenant_filter(
+    mongodb_settings: tuple[str, str],
+) -> None:
+    model = os.getenv("MONGODB_TEST_AUTOMATED_EMBEDDING_MODEL")
+    if not model:
+        pytest.skip("Set MONGODB_TEST_AUTOMATED_EMBEDDING_MODEL on a compatible deployment.")
+
+    uri, database_name = mongodb_settings
+    collection_name = f"af_rag_hybrid_auto_test_{uuid.uuid4().hex}"
+    async with AsyncMongoClient[dict[str, Any]](uri) as client:
+        database = client[database_name]
+        collection = database[collection_name]
+        provider = MongoDBRAGProvider(
+            MongoDBRAGProviderOptions(
+                mode=MongoDBSearchMode.HYBRID_RRF,
+                automated_embedding_model=model,
+                vector_index_name="auto_vector",
+                search_index_name="hybrid_text",
+                filter=EqualFilter("tenant_id", "tenant-a"),
+            ),
+            collection=collection,
+        )
+        try:
+            await collection.insert_many(
+                [
+                    {"_id": "both-branches", "tenant_id": "tenant-a", "content": "penguin"},
+                    {
+                        "_id": "semantic-only",
+                        "tenant_id": "tenant-a",
+                        "content": "Flightless aquatic birds live near Antarctica.",
+                    },
+                    {"_id": "forbidden", "tenant_id": "tenant-b", "content": "penguin"},
+                ]
+            )
+            await provider.ensure_vector_search_index(wait_until_ready=True, timeout=180)
+            await provider.ensure_search_index(wait_until_ready=True, timeout=180)
+
+            results: list[MongoDBRAGResult] = []
+            for _ in range(30):
+                results = await provider.search("penguin")
+                if any(result.id == "semantic-only" for result in results):
+                    break
+                await asyncio.sleep(2)
+
+            assert sorted(str(result.id) for result in results) == [
+                "both-branches",
+                "semantic-only",
+            ]
+        finally:
+            await database.drop_collection(collection_name)

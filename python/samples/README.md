@@ -40,6 +40,7 @@ python -m pytest -m "integration_memory or integration_history or integration_ra
 | Sample | Feature | Writes | Cleanup |
 | --- | --- | --- | --- |
 | `memory_quickstart.py` | semantic Memory | scoped sample memory and explicit index ensure | clears its sample session unless `--keep`; does not drop collection/index |
+| `automated_embedding_quickstart.py` | Automated Embedding for Memory and hybrid RAG | scoped text records and explicit index ensures | deletes its sample records and keeps collections and indexes |
 | `history_quickstart.py` | exact Chat History | scoped sample transcript and explicit indexes | optional targeted clear with `MONGODB_HISTORY_CLEAR=true` |
 | `rag_vector_quickstart.py` | vector ANN RAG | explicit index ensure only | no document cleanup |
 | `rag_full_text_quickstart.py` | full-text RAG | explicit index ensure only | no document cleanup |
@@ -55,10 +56,44 @@ python -m pytest -m "integration_memory or integration_history or integration_ra
 | `workflow_checkpoint_resume.py` | resumable checkpoints | scoped checkpoints/counter and indexes | targeted run clear unless `--keep` |
 | `incremental_ingestion.py` | sample-only ingestion | sample-prefixed target records with `--apply` | `--apply --cleanup` removes only that prefix |
 
-The RAG quickstarts use deterministic three-dimensional vectors for setup
+The manual RAG quickstarts use deterministic three-dimensional vectors for setup
 demonstration. Existing documents and Vector Search indexes must use the same
 dimensions. Replace the generator with the production embedding generator
 before using production data.
+
+## Automated Embedding
+
+Run from `python/` with the package installed. Set `MONGODB_URI` and
+`MONGODB_DATABASE` for your Atlas cluster. The sample uses `voyage-4` by
+default. Set `MONGODB_AUTOMATED_EMBEDDING_MODEL` to use another supported model.
+The connection must be able to write the demo records and manage Search and
+Vector Search indexes in `sample_auto_memory` and `sample_auto_knowledge`.
+
+For local development with Docker, export a model API key created in the Atlas
+UI as `VOYAGE_API_KEY` in your shell. The Atlas Local container uses the Atlas
+inference endpoint by default. For a key created directly in Voyage AI, add
+`-e EMBEDDING_PROVIDER_ENDPOINT=https://api.voyageai.com/v1/embeddings` to
+the `docker run` command before the image name. See the
+[Atlas Local image reference](https://hub.docker.com/r/mongodb/mongodb-atlas-local#mongodb-search-community).
+
+```bash
+docker run --rm --name atlas-auto-embedding -d -p 27017:27017 \
+  -e VOYAGE_API_KEY mongodb/mongodb-atlas-local:preview
+export MONGODB_URI='mongodb://localhost:27017/?directConnection=true'
+export MONGODB_DATABASE='agent_framework_mongodb_samples'
+python samples/automated_embedding_quickstart.py
+```
+
+The sample prints a recalled memory and a hybrid RAG passage. It inserts text,
+provisions the indexes, and polls for searchable results. Each run deletes its
+own records and keeps its sample indexes for subsequent runs.
+
+To run the automated `$rankFusion` integration test on the configured deployment:
+
+```bash
+MONGODB_TEST_AUTOMATED_EMBEDDING_MODEL=voyage-4 \
+  python -m pytest tests/integration_rag_hybrid -k automated_hybrid_rrf
+```
 
 ## Memory
 

@@ -35,10 +35,7 @@ from ..errors import (
     MongoDBTransientPersistenceError,
     MongoDBTransientRetrievalError,
 )
-from ..indexing import (
-    MongoDBIndexResult,
-    MongoDBRegularIndexDefinition,
-)
+from ..indexing import MongoDBIndexResult, MongoDBRegularIndexDefinition
 
 MongoDocument = dict[str, Any]
 EmbeddingGenerator = SupportsGetEmbeddings[str, list[float], Any]
@@ -108,12 +105,13 @@ class MongoDBMemoryContextProvider(ContextProvider):
 
     def __init__(
         self,
-        embedding_generator: EmbeddingGenerator,
+        embedding_generator: EmbeddingGenerator | None = None,
         connection_string: str = "mongodb://localhost:27017",
         *,
         database_name: str = DEFAULT_DATABASE_NAME,
         collection_name: str = DEFAULT_COLLECTION_NAME,
-        vector_dimensions: int,
+        vector_dimensions: int | None = None,
+        automated_embedding_model: str | None = None,
         application_id: str | None = None,
         agent_id: str | None = None,
         user_id: str | None = None,
@@ -136,7 +134,22 @@ class MongoDBMemoryContextProvider(ContextProvider):
     ) -> None:
         """Initialize a scoped Memory provider without contacting MongoDB."""
         super().__init__(_require_non_empty(source_id, option_name="source_id"))
-        self.vector_dimensions = validate_dimensions(vector_dimensions)
+        self.automated_embedding_model: str | None = None
+        self.vector_dimensions: int | None = None
+        if automated_embedding_model is None:
+            self.vector_dimensions = validate_dimensions(vector_dimensions)
+            if embedding_generator is None:
+                raise MongoDBConfigurationError("embedding_generator is required in manual mode.")
+        else:
+            model = automated_embedding_model.strip()
+            if not model:
+                raise MongoDBConfigurationError("automated_embedding_model must not be empty.")
+            self.automated_embedding_model = model
+            if embedding_generator is not None or vector_dimensions is not None:
+                raise MongoDBConfigurationError(
+                    "automated_embedding_model cannot be used with embedding_generator "
+                    "or vector_dimensions."
+                )
         self.database_name = _require_non_empty(database_name, option_name="database_name")
         self.collection_name = _require_non_empty(collection_name, option_name="collection_name")
         self.index_name = _require_non_empty(index_name, option_name="index_name")
@@ -237,6 +250,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         return query
 
     async def _embed(self, values: Sequence[str]) -> tuple[tuple[float, ...], ...]:
+        assert self.embedding_generator is not None and self.vector_dimensions is not None
         try:
             generated = await self.embedding_generator.get_embeddings(values)
             vectors = [embedding.vector for embedding in generated]
@@ -290,14 +304,16 @@ class MongoDBMemoryContextProvider(ContextProvider):
             else _bounded_int(max_results, "max_results", maximum=self.MAX_RESULTS)
         )
         use_exact = self.exact if exact is None else exact
-        vector = (await self._embed([query]))[0]
         vector_stage: MongoDocument = {
             "index": self.index_name,
-            "path": self.vector_field,
-            "queryVector": list(vector),
+            "path": self._vector_search_path,
             "limit": limit,
             "filter": self._scope_filter(session_id=session_id, for_vector_search=True),
         }
+        if self.automated_embedding_model is None:
+            vector_stage["queryVector"] = list((await self._embed([query]))[0])
+        else:
+            vector_stage["query"] = {"text": query}
         if use_exact:
             vector_stage["exact"] = True
         else:
@@ -335,7 +351,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         session_id: str | None = None,
         state: dict[str, Any] | None = None,
     ) -> int:
-        """Batch-embed and insert eligible user and assistant messages, returning the count."""
+        """Insert eligible user and assistant messages, returning the count."""
         try:
             return await asyncio.wait_for(
                 self._store(messages, session_id=session_id, state=state),
@@ -381,7 +397,11 @@ class MongoDBMemoryContextProvider(ContextProvider):
             for field, value in self._scope_fields(session_id=session_id).items()
             if value is not None
         }
-        vectors = await self._embed([text for _, _, text in accepted])
+        vectors: Sequence[tuple[float, ...] | None] = (
+            await self._embed([text for _, _, text in accepted])
+            if self.automated_embedding_model is None
+            else [None] * len(accepted)
+        )
         now = datetime.now(UTC)
         retry_state = state if state is not None else self._direct_retry_state
         batch_fingerprint = _batch_fingerprint(eligible, scope=scope)
@@ -415,9 +435,10 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 "role": message.role,
                 "content": text,
                 "created_at": now,
-                self.vector_field: list(vector),
-                **scope,
             }
+            if vector is not None:
+                document[self.vector_field] = list(vector)
+            document.update(scope)
             if message.message_id:
                 document["message_id"] = message.message_id
             if message.author_name:
@@ -716,15 +737,20 @@ class MongoDBMemoryContextProvider(ContextProvider):
         next_cursor = str(documents[size - 1]["_id"]) if len(documents) > size else None
         return documents[:size], next_cursor
 
+    @property
+    def _vector_search_path(self) -> str:
+        return self.vector_field if self.automated_embedding_model is None else "content"
+
     def _vector_index_manager(self) -> VectorIndexManager:
         return VectorIndexManager(
             cast(Any, self.collection),
             VectorIndexDefinition(
                 name=self.index_name,
-                path=self.vector_field,
+                path=self._vector_search_path,
                 dimensions=self.vector_dimensions,
                 similarity=self.similarity,
                 filter_paths=("application_id", "agent_id", "user_id", "session_id"),
+                automated_embedding_model=self.automated_embedding_model,
             ),
         )
 
