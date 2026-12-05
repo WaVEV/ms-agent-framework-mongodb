@@ -143,6 +143,13 @@ history = MongoDBHistoryProvider(
 await history.ensure_indexes()
 ```
 
+History stores attachments inline and checks the complete BSON message document
+against MongoDB's 16 MiB limit. Set `max_document_size_bytes` in
+`MongoDBHistoryProviderOptions` to enforce a lower limit. Oversized messages
+raise `MongoDBPersistenceError`. With history loading enabled, incoming
+messages selected for storage are checked before the model runs. All stored
+messages are checked before a write, including with `load_messages=False`.
+
 Run `samples\history_quickstart.py` after setting `MONGODB_URI`,
 `MONGODB_DATABASE`, `MONGODB_HISTORY_COLLECTION`,
 `MONGODB_HISTORY_APPLICATION_ID`, `MONGODB_HISTORY_AGENT_ID`, and
@@ -191,6 +198,8 @@ explicit. See `samples\session_persistence.py` and
 Workflow Checkpoint Store persists immutable resumable workflow history,
 including pending approvals, executor state, and parent lineage. It is separate
 from complete Session Store snapshots and exact Chat History.
+Checkpoints that exceed the 16 MiB BSON document limit raise
+`MongoDBPersistenceError` before a sequence is allocated.
 
 ```python
 from agent_framework_mongodb import (

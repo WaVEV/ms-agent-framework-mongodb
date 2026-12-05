@@ -31,11 +31,13 @@ from bson.binary import Binary
 from pymongo import ASCENDING, DESCENDING, AsyncMongoClient, ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import (
+    DocumentTooLarge,
     DuplicateKeyError,
     PyMongoError,
 )
 
 from .._shared.client import MongoClientHandle
+from .._shared.document_size import validate_document_size_before_sequence
 from .._shared.error_handling import OperationKind, translate_pymongo_error
 from .._shared.observability import instrument
 from ..errors import (
@@ -271,7 +273,6 @@ class MongoDBCheckpointStorage(CheckpointStorage):
             if self.options.ttl is not None
             else None
         )
-        sequence = await self._allocate_sequence(now=now, expires_at=expires_at)
         document: MongoDocument = {
             **identity,
             "schema_version": self.SCHEMA_VERSION,
@@ -279,13 +280,14 @@ class MongoDBCheckpointStorage(CheckpointStorage):
             "payload_version": checkpoint.version,
             "idempotency_hash_version": self.IDEMPOTENCY_HASH_VERSION,
             "parent_checkpoint_id": checkpoint.previous_checkpoint_id,
-            "sequence": sequence,
             "created_at": now,
             "checkpoint": payload,
             "payload_hash": payload_hash,
         }
         if expires_at is not None:
             document["expires_at"] = expires_at
+        validate_document_size_before_sequence(document, subject="MongoDB Workflow Checkpoint")
+        document["sequence"] = await self._allocate_sequence(now=now, expires_at=expires_at)
         try:
             await self.collection.insert_one(document)
         except DuplicateKeyError:
@@ -297,6 +299,10 @@ class MongoDBCheckpointStorage(CheckpointStorage):
             raise MongoDBConcurrencyError(
                 "The checkpoint ID or sequence was claimed by a conflicting save."
             ) from None
+        except DocumentTooLarge as exc:
+            raise MongoDBPersistenceError(
+                "MongoDB Workflow Checkpoint exceeds the BSON document size limit."
+            ) from exc
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "persistence") from exc
         return checkpoint.checkpoint_id
