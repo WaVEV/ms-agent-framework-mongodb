@@ -35,12 +35,14 @@ and raise `MongoDBTimeoutError` at direct API boundaries.
 
 ## Storage, retrieval, and framework flow
 
-`store()` selects non-empty text from user, assistant, and system messages,
+`store()` selects non-empty text from user and assistant messages,
 excluding all provider-attributed context. It calls the embedding generator
 once per batch, validates count, dimensions, numeric type, and finiteness, then
 uses one unordered `insert_many`. Documents use the lowercase schema from the
 Memory specification. A configured positive `retention` adds `expires_at`;
 permanent records omit it.
+
+Memory searches filter out messages with the `system` role.
 
 Document and batch fingerprints are SHA-256 hashes of canonical sorted,
 compact JSON structures. Scope fields and message fields remain distinct JSON
