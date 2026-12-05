@@ -175,9 +175,10 @@ class FakeCollection:
             return FakeCursor(self.replay_documents)
         self.find_filter = query
         self.find_projection = projection
-        assert sort == [("_id", 1)]
+        assert sort is not None and sort == [("_id", 1)]
+        field, direction = sort[0]
         cursor = FakeCursor(self.metadata_documents)
-        return cursor.sort(*sort[0]).limit(limit)
+        return cursor.sort(field, direction).limit(limit)
 
     async def list_search_indexes(self, *, name: str) -> FakeCursor:
         del name
