@@ -141,6 +141,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
             if embedding_generator is None:
                 raise MongoDBConfigurationError("embedding_generator is required in manual mode.")
         else:
+            if not isinstance(cast(object, automated_embedding_model), str):
+                raise MongoDBConfigurationError("automated_embedding_model must be a string.")
             model = automated_embedding_model.strip()
             if not model:
                 raise MongoDBConfigurationError("automated_embedding_model must not be empty.")

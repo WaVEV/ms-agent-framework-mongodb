@@ -254,6 +254,14 @@ async def test_automated_vector_rag_uses_the_first_text_field(mode: MongoDBSearc
         assert vector["numCandidates"] == 50
 
 
+@pytest.mark.parametrize("model", [42, b"voyage-4"])
+def test_automated_rag_rejects_non_string_models(model: object) -> None:
+    with pytest.raises(
+        MongoDBConfigurationError, match="automated_embedding_model must be a string"
+    ):
+        hybrid_options(automated_embedding_model=model, vector_dimensions=None)
+
+
 def test_automated_rag_rejects_manual_embedding_configuration() -> None:
     with pytest.raises(MongoDBConfigurationError, match="vector_dimensions"):
         hybrid_options(automated_embedding_model="voyage-4")

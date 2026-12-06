@@ -331,6 +331,8 @@ class MongoDBRAGProviderOptions:
                 raise MongoDBConfigurationError(
                     "automated_embedding_model cannot be used with vector_dimensions."
                 )
+            if not isinstance(cast(object, self.automated_embedding_model), str):
+                raise MongoDBConfigurationError("automated_embedding_model must be a string.")
             model = self.automated_embedding_model.strip()
             if not model:
                 raise MongoDBConfigurationError("automated_embedding_model must not be empty.")

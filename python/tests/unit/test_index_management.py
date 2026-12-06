@@ -262,6 +262,41 @@ async def test_automated_vector_index_creates_and_validates_model_path_and_filte
         await provider.validate_vector_search_index()
 
 
+async def test_hybrid_index_facades_handle_atlas_local_index_metadata() -> None:
+    collection = Collection()
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.HYBRID_RRF,
+            automated_embedding_model="voyage-4",
+            vector_index_name="knowledge_vector",
+            search_index_name="knowledge_search",
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+    await provider.create_vector_search_index()
+    await provider.create_search_index()
+    vector_index, search_index = collection.search_indexes
+    for index in (vector_index, search_index):
+        del index["type"]
+        index.update(status="READY", queryable=True)
+
+    assert [index.definition.name for index in await provider.list_vector_search_indexes()] == [
+        "knowledge_vector"
+    ]
+    assert [index.definition.name for index in await provider.list_search_indexes()] == [
+        "knowledge_search"
+    ]
+    vector = await provider.ensure_vector_search_index(wait_until_ready=True, timeout=0.1)
+    search = await provider.ensure_search_index(wait_until_ready=True, timeout=0.1)
+    assert vector.state is MongoDBIndexState.READY
+    assert search.state is MongoDBIndexState.READY
+    assert collection.updated == []
+
+    vector_index["type"] = "search"
+    with pytest.raises(MongoDBIndexMismatchError, match="wrong index type"):
+        await provider.validate_vector_search_index()
+
+
 @pytest.mark.parametrize("existing_automated", [False, True])
 async def test_memory_ensure_does_not_replace_an_index_from_the_other_embedding_mode(
     existing_automated: bool,

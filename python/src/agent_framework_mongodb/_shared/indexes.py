@@ -157,7 +157,7 @@ class VectorIndexManager:
         return tuple(
             _vector_result(document, self.definition)
             for document in documents
-            if document.get("type") == "vectorSearch"
+            if _search_index_type(document) == "vectorSearch"
         )
 
     async def inspect_result(self) -> MongoDBIndexResult:
@@ -376,7 +376,7 @@ class VectorIndexManager:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong index name."
             )
-        if inspected.get("type") != "vectorSearch":
+        if _search_index_type(inspected) != "vectorSearch":
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong index type."
             )
@@ -496,7 +496,7 @@ class SearchIndexManager:
         return tuple(
             _search_result(document, self.definition)
             for document in documents
-            if document.get("type", "search") == "search"
+            if _search_index_type(document) == "search"
         )
 
     async def inspect_result(self) -> MongoDBIndexResult:
@@ -692,7 +692,7 @@ class SearchIndexManager:
             raise MongoDBIndexMismatchError(
                 f"MongoDB Search index '{self.expected.name}' has the wrong index name."
             )
-        if inspected.get("type", "search") != "search":
+        if _search_index_type(inspected) != "search":
             raise MongoDBIndexMismatchError(
                 f"MongoDB Search index '{self.expected.name}' has the wrong index type."
             )
@@ -942,6 +942,21 @@ def _observed_vector_definition(
             sorted(str(item.get("path")) for item in fields if item.get("type") == "filter")
         ),
     )
+
+
+def _search_index_type(document: Mapping[str, object]) -> object:
+    """Use the reported index type or infer it from the definition if omitted."""
+    if "type" in document:
+        return document["type"]
+    raw_definition = document.get("latestDefinition", document.get("definition"))
+    if not isinstance(raw_definition, Mapping):
+        return None
+    definition = cast(Mapping[str, object], raw_definition)
+    if isinstance(definition.get("fields"), list):
+        return "vectorSearch"
+    if isinstance(definition.get("mappings"), Mapping):
+        return "search"
+    return None
 
 
 def _vector_index_fields(definition: object) -> tuple[Mapping[str, object], ...]:

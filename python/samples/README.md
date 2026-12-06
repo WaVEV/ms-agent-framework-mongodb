@@ -69,6 +69,10 @@ default. Set `MONGODB_AUTOMATED_EMBEDDING_MODEL` to use another supported model.
 The connection must be able to write the demo records and manage Search and
 Vector Search indexes in `sample_auto_memory` and `sample_auto_knowledge`.
 
+On dedicated Atlas clusters (`M10+`), enable storage auto-scaling before using
+Automated Embedding. See the
+[Atlas Automated Embedding requirements](https://www.mongodb.com/docs/vector-search/crud-embeddings/automated-embedding/).
+
 For local development with Docker, export a model API key created in the Atlas
 UI as `VOYAGE_API_KEY` in your shell. The Atlas Local container uses the Atlas
 inference endpoint by default. For a key created directly in Voyage AI, add

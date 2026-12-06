@@ -289,6 +289,14 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert "numCandidates" not in stage
 
 
+@pytest.mark.parametrize("model", [42, b"voyage-4"])
+def test_automated_memory_rejects_non_string_models(model: object) -> None:
+    with pytest.raises(
+        MongoDBConfigurationError, match="automated_embedding_model must be a string"
+    ):
+        MongoDBMemoryContextProvider(automated_embedding_model=cast(str, model), user_id="user-1")
+
+
 async def test_automated_memory_stores_transformed_text_and_queries_with_scope() -> None:
     collection = FakeCollection()
     memory = MongoDBMemoryContextProvider(
