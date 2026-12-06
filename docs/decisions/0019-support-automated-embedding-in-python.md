@@ -1,9 +1,9 @@
 ---
-status: proposed
-contact: sgsshankar
-date: 2026-12-06
-deciders: [sgsshankar]
-informed: [Contributors]
+status: TBD
+contact: TBD
+date: TBD
+deciders: [TBD]
+informed: [TBD]
 ---
 
 # Support Automated Embedding in Python
