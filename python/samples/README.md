@@ -77,16 +77,25 @@ the `docker run` command before the image name. See the
 [Atlas Local image reference](https://hub.docker.com/r/mongodb/mongodb-atlas-local#mongodb-search-community).
 
 ```bash
-docker run --rm --name atlas-auto-embedding -d -p 27017:27017 \
+docker run --rm --name atlas-auto-embedding -d -p 127.0.0.1:27017:27017 \
   -e VOYAGE_API_KEY mongodb/mongodb-atlas-local:preview
 export MONGODB_URI='mongodb://localhost:27017/?directConnection=true'
 export MONGODB_DATABASE='agent_framework_mongodb_samples'
 python samples/automated_embedding_quickstart.py
 ```
 
-The sample prints a recalled memory and a hybrid RAG passage. It inserts text,
-provisions the indexes, and polls for searchable results. Each run deletes its
-own records and keeps its sample indexes for subsequent runs.
+The sample inserts text, waits for the indexes to be ready, and runs one Memory
+search and one hybrid RAG search. If a search returns no results, the sample
+waits one minute and retries one empty search. It prints the recalled memory
+and hybrid RAG passage when both searches succeed. Each run deletes its own
+records and keeps its sample indexes for subsequent runs.
+
+> **Changing models on Atlas Local.** If you change
+> `MONGODB_AUTOMATED_EMBEDDING_MODEL` after the first run, set
+> `MONGODB_DATABASE` to a fresh sample database before rerunning. The quickstart
+> reuses its index names, and Atlas Local requires a new Vector Search index
+> when the model on an `autoEmbed` field changes.
+> [MongoDB model migration guide](https://www.mongodb.com/docs/voyageai/tutorials/migrate-embedding-model/#migrate-with-automated-embedding)
 
 To run the automated `$rankFusion` integration test on the configured deployment:
 

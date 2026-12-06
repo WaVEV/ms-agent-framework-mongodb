@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
-from dataclasses import replace
-from typing import Any, TypeVar
+from typing import Any
 from uuid import uuid4
 
 from agent_framework import Message
@@ -20,23 +18,12 @@ from agent_framework_mongodb import (
     MongoDBSearchMode,
 )
 
-_T = TypeVar("_T")
-
 
 def required_environment(name: str) -> str:
     value = os.getenv(name)
     if not value:
         raise RuntimeError(f"Set {name} before running the Automated Embedding quickstart.")
     return value
-
-
-async def wait_for_results(search: Callable[[], Awaitable[list[_T]]]) -> list[_T]:
-    # Search indexes can be queryable before newly written text is embedded.
-    async with asyncio.timeout(90):
-        while True:
-            if results := await search():
-                return results
-            await asyncio.sleep(3)
 
 
 async def main() -> None:
@@ -69,7 +56,7 @@ async def main() -> None:
             await knowledge.insert_one(
                 {
                     "tenant_id": scope,
-                    "content": "Automated Embedding indexes text and accepts text queries.",
+                    "content": "A solar eclipse happens when the Moon blocks sunlight.",
                 }
             )
 
@@ -78,17 +65,29 @@ async def main() -> None:
             await rag.ensure_vector_search_index(wait_until_ready=True)
             await rag.ensure_search_index(wait_until_ready=True)
 
-            memories = await wait_for_results(lambda: memory.search("preferred database"))
-            query = "Automated Embedding queries"
-            vector_rag = MongoDBRAGProvider(
-                replace(options, mode=MongoDBSearchMode.VECTOR_ANN, search_index_name=None),
-                collection=knowledge,
-            )
-            # Confirm the RAG text has been embedded before running the hybrid query.
-            await wait_for_results(lambda: vector_rag.search(query))
-            passages = await rag.search(query)
+            memory_query = "preferred database"
+            # The passage shares no terms with this query, so it is retrieved by the vector branch.
+            rag_query = "What causes daytime darkness during lunar alignment?"
+            memories = await memory.search(memory_query)
+            passages = await rag.search(rag_query)
+
+            # Ready indexes can still be processing new text. Share one retry across both searches.
+            if not memories or not passages:
+                print("Waiting one minute before retrying a search with no results.")
+                await asyncio.sleep(60)
+                if not memories:
+                    memories = await memory.search(memory_query)
+                if not passages:
+                    passages = await rag.search(rag_query)
+
+            if not memories:
+                raise RuntimeError(
+                    "Memory returned no results. The sample text may still be indexing."
+                )
             if not passages:
-                raise RuntimeError("Hybrid RAG returned no passages for the indexed sample text.")
+                raise RuntimeError(
+                    "Hybrid RAG returned no passages. The sample text may still be indexing."
+                )
             print(f"Memory: {memories[0].text}")
             print(f"Hybrid RAG: {passages[0].text}")
         finally:

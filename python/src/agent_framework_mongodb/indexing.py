@@ -38,6 +38,8 @@ class MongoDBVectorIndexDefinition:
             field.update(type="vector", numDimensions=self.dimensions)
         else:
             field.update(type="autoEmbed", modality="text", model=self.automated_embedding_model)
+            if self.dimensions is not None:
+                field["numDimensions"] = self.dimensions
         return {"fields": [field, *[{"type": "filter", "path": p} for p in self.filter_paths]]}
 
 

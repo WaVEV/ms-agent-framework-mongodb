@@ -11,7 +11,7 @@ graph.
 ### Required behavior
 
 - Store user, assistant, and system text messages after a run.
-- Batch embedding requests when multiple messages are stored.
+- Batch caller embedding requests when multiple messages are stored in application-generated mode.
 - Store one MongoDB document per message.
 - Search relevant memories before a run and inject them through the Agent Framework context-provider mechanism.
 - Search across sessions by default within the configured scope.
@@ -21,8 +21,8 @@ graph.
 - Permit distinct storage and search scopes in .NET and an equivalent capability in Python if needed by callers.
 - Exclude provider-generated context and chat-history replay from storage/search input according to framework
   conventions, preventing recursive memory ingestion.
-- Support configurable maximum results, candidate count, context prompt, index name, vector dimensions, similarity,
-  and exact versus approximate search.
+- Support configurable maximum results, candidate count, context prompt, index name, similarity, and exact versus
+  approximate search. Follow the [embedding mode contract](index-management.md#vector-search-embedding-modes).
 - Expose explicit index creation and validation operations.
 - Expose scoped deletion and retention operations independently from retrieval.
 - Use stable message/document identifiers so retrying a batch does not create duplicate memories.
@@ -51,12 +51,16 @@ Do not require both languages to use identical field casing in their first relea
 connector implementation. Document the physical schema for each language. Prefer a configurable schema or common
 lowercase schema before declaring cross-language collection interoperability.
 
+The example includes `content_embedding` for application-generated embeddings. In Python Automated Embedding
+mode, Memory writes the same message text and scope metadata, omits `content_embedding`, and searches with query
+text. MongoDB generates the embeddings from `content`.
+
 ### Index requirements
 
-- Default memory vector field: `content_embedding` in Python; document the .NET connector's physical field.
+- Python indexes `content_embedding` by default in application-generated mode and `content` in Automated
+  Embedding mode. Document the .NET connector's physical field.
 - Filter fields: application, agent, user, and session identifiers.
-- Validate index existence, vector field path, dimensions, similarity where available, filter fields, and queryable
-  status.
+- Validate the index using the [shared index requirements](index-management.md#index-management-interface).
 - Collection creation does not imply Vector Search index creation.
 - Exact search is a query option, not a separate index type.
 

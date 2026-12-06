@@ -183,7 +183,6 @@ The initial project will not:
 - perform fact extraction, memory consolidation, user profiling, or knowledge-graph construction
 - guarantee cross-language access to one physical Memory collection until schema interoperability is explicitly tested
 - guarantee cross-language exact-history/session/checkpoint interoperability until serialization fixtures prove it
-- use server-side automated embeddings; vector and hybrid retrieval require a caller-provided embedding generator
 - provide a runtime retrieval cache; caching remains application middleware
 - silently emulate unavailable MongoDB Search features in application memory
 
@@ -198,6 +197,7 @@ The initial project will not:
 | Memory failures | Memory persistence fails open only at the agent adapter boundary by default; direct APIs fail to callers. | [ADR 0015](../../decisions/0015-default-memory-persistence-to-fail-open.md) |
 | Language parity | Require equivalent observable behavior, not physical collection identity. | [ADR 0009](../../decisions/0009-enforce-behavioral-not-physical-parity.md) |
 | Index APIs | Keep explicit feature-specific index facades in runtime packages; never provision implicitly. | [ADR 0016](../../decisions/0016-keep-index-facades-in-runtime-packages.md) |
+| Python embedding modes | Support application-generated embeddings and Automated Embedding for Memory and vector or hybrid RAG. | [ADR 0019](../../decisions/0019-support-automated-embedding-in-python.md) |
 | Telemetry | Use standard logging and tracing without unapproved integration markers. | [ADR 0017](../../decisions/0017-use-standard-telemetry-without-unapproved-markers.md) |
 | Exact History | Use versioned exact payloads with atomic ordering and idempotency. | [ADR 0008](../../decisions/0008-store-versioned-exact-history-with-atomic-ordering.md) |
 | Persistence scope | Include Session Store and Workflow Checkpoint Store as required public modules. | [ADR 0012](../../decisions/0012-include-session-and-checkpoint-stores.md) |

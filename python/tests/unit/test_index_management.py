@@ -224,6 +224,7 @@ async def test_automated_vector_index_creates_and_validates_model_path_and_filte
         "model": "voyage-4",
         "similarity": "cosine",
     }
+    assert definition.document()["fields"] == fields
     assert {field["path"] for field in fields[1:]} == {
         "application_id",
         "agent_id",
@@ -236,6 +237,15 @@ async def test_automated_vector_index_creates_and_validates_model_path_and_filte
     observed = replace(definition, filter_paths=tuple(sorted(definition.filter_paths)))
     assert (await provider.validate_vector_search_index()).definition == observed
     assert (await provider.list_vector_search_indexes())[0].definition == observed
+
+    fields[0]["numDimensions"] = 512
+    inspected = (await provider.inspect_vector_search_index()).definition
+    assert isinstance(inspected, MongoDBVectorIndexDefinition)
+    assert inspected.dimensions == 512
+    serialized = inspected.document()["fields"]
+    assert isinstance(serialized, list)
+    assert serialized[0]["numDimensions"] == 512
+    del fields[0]["numDimensions"]
 
     fields[0]["model"] = "voyage-4-lite"
     with pytest.raises(MongoDBIndexMismatchError, match="model or modality"):

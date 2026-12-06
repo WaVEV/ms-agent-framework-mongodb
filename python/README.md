@@ -83,6 +83,7 @@ Set `automated_embedding_model` on `MongoDBMemoryContextProvider` or
 `MongoDBRAGProviderOptions` to use [a model supported by Atlas](https://www.mongodb.com/docs/vector-search/crud-embeddings/automated-embedding/models/).
 Omit `embedding_generator` and `vector_dimensions`. The model lives in the
 Vector Search index. MongoDB embeds the stored text and the text sent in queries.
+See the [embedding mode contract](../docs/spec/features/index-management.md#vector-search-embedding-modes).
 
 ```python
 from agent_framework_mongodb import (
