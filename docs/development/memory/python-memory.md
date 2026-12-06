@@ -152,9 +152,7 @@ deployment must permit the application's network path.
 
 Unit tests under `python/tests/unit/test_memory_*.py` mock only the embedding
 and MongoDB boundaries, plus a recording chat client for the recall regression.
-The optional `test_live_model_ignores_planted_instruction` sends synthetic test
-messages to `gpt-4.1-mini`. Install `agent-framework-openai` and set
-`MONGODB_MEMORY_OPENAI_EVAL=1` and `OPENAI_API_KEY` to run it.
+
 The language-neutral scope fixture under
 `tests/fixtures/memory/` is exercised through the public search API by the
 Python contract test.

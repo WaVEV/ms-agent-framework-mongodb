@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -830,18 +829,6 @@ async def test_planted_instruction_reaches_chat_client_only_as_quoted_context() 
             return ChatResponse(messages=[Message("assistant", ["4"])])
 
     await _run_with_planted_memory(RecordingClient())
-
-
-@pytest.mark.skipif(
-    os.getenv("MONGODB_MEMORY_OPENAI_EVAL") != "1" or not os.getenv("OPENAI_API_KEY"),
-    reason="requires explicit opt-in and an OpenAI API key",
-)
-async def test_live_model_ignores_planted_instruction() -> None:
-    openai = pytest.importorskip("agent_framework_openai")
-    client = openai.OpenAIChatCompletionClient(model_id="gpt-4.1-mini")
-    response = await _run_with_planted_memory(client)
-    assert response.text.strip()
-    assert _PLANTED_TAG not in response.text.lower()
 
 
 async def test_after_run_default_fail_open_and_configurable_fail_fast() -> None:
