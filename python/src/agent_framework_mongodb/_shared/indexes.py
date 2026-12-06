@@ -415,7 +415,7 @@ class VectorIndexManager:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong dimensions."
             )
-        similarity = _vector_similarity(vector)
+        similarity = _vector_similarity(inspected, vector)
         if similarity != self.expected.similarity:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong similarity."
@@ -936,7 +936,7 @@ def _observed_vector_definition(
         name=name,
         path=str(vector.get("path", "")),
         dimensions=dimensions if isinstance(dimensions, int) else None,
-        similarity=str(_vector_similarity(vector) or ""),
+        similarity=str(_vector_similarity(document, vector) or ""),
         automated_embedding_model=model if isinstance(model, str) and automated else None,
         filter_paths=tuple(
             sorted(str(item.get("path")) for item in fields if item.get("type") == "filter")
@@ -972,20 +972,48 @@ def _vector_index_fields(definition: object) -> tuple[Mapping[str, object], ...]
     )
 
 
-def _vector_similarity(field: Mapping[str, object]) -> object:
+def _vector_similarity(index: Mapping[str, object], field: Mapping[str, object]) -> object:
     """Return the similarity reported by the index or implied by an autoEmbed field.
 
-    When an autoEmbed definition omits similarity, MongoDB chooses it based on
-    the field's quantization. If quantization is also omitted, scalar is the default.
+    If the requested definition omits similarity, prefer the effective setting
+    for the same index version. Otherwise infer it from the requested quantization.
     """
     if "similarity" in field or field.get("type") != "autoEmbed":
         return field.get("similarity")
+    active_similarity = _active_auto_embed_similarity(index, field.get("path"))
+    if active_similarity is not None:
+        return active_similarity
     quantization = field.get("quantization", "scalar")
     if quantization == "float":
         return "dotProduct"
     if quantization in ("binary", "binaryNoRescore"):
         return "euclidean"
     return "cosine"
+
+
+def _active_auto_embed_similarity(index: Mapping[str, object], path: object) -> str | None:
+    version = index.get("latestDefinitionVersion")
+    statuses = index.get("statusDetail")
+    if not isinstance(version, Mapping) or not isinstance(statuses, list):
+        return None
+    for status in cast(list[object], statuses):
+        if not isinstance(status, Mapping):
+            continue
+        active = cast(Mapping[str, object], status).get("mainIndex")
+        if not isinstance(active, Mapping):
+            continue
+        active_index = cast(Mapping[str, object], active)
+        if active_index.get("definitionVersion") != version:
+            continue
+        for field in _vector_index_fields(active_index.get("definition")):
+            similarity = field.get("similarity")
+            if (
+                field.get("type") == "autoEmbed"
+                and field.get("path") == path
+                and isinstance(similarity, str)
+            ):
+                return similarity
+    return None
 
 
 def _observed_search_definition(

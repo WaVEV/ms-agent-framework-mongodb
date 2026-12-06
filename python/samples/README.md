@@ -80,6 +80,10 @@ inference endpoint by default. For a key created directly in Voyage AI, add
 the `docker run` command before the image name. See the
 [Atlas Local image reference](https://hub.docker.com/r/mongodb/mongodb-atlas-local#mongodb-search-community).
 
+After starting the container, run
+`docker inspect --format '{{.State.Health.Status}}' atlas-auto-embedding`.
+Run the sample once the command reports `healthy`.
+
 ```bash
 docker run --rm --name atlas-auto-embedding -d -p 127.0.0.1:27017:27017 \
   -e VOYAGE_API_KEY mongodb/mongodb-atlas-local:preview
