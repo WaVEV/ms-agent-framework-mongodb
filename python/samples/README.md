@@ -97,13 +97,6 @@ records and keeps its sample indexes for subsequent runs.
 > when the model on an `autoEmbed` field changes.
 > [MongoDB model migration guide](https://www.mongodb.com/docs/voyageai/tutorials/migrate-embedding-model/#migrate-with-automated-embedding)
 
-To run the automated `$rankFusion` integration test on the configured deployment:
-
-```bash
-MONGODB_TEST_AUTOMATED_EMBEDDING_MODEL=voyage-4 \
-  python -m pytest tests/integration_rag_hybrid -k automated_hybrid_rrf
-```
-
 ## Memory
 
 Set `MONGODB_URI`, `MONGODB_DATABASE`, and

@@ -19,16 +19,13 @@ from agent_framework_mongodb import (
 )
 
 
-def required_environment(name: str) -> str:
-    value = os.getenv(name)
-    if not value:
-        raise RuntimeError(f"Set {name} before running the Automated Embedding quickstart.")
-    return value
-
-
 async def main() -> None:
-    uri = required_environment("MONGODB_URI")
-    database = required_environment("MONGODB_DATABASE")
+    uri = os.getenv("MONGODB_URI")
+    if not uri:
+        raise RuntimeError("Set MONGODB_URI before running this quickstart.")
+    database = os.getenv("MONGODB_DATABASE")
+    if not database:
+        raise RuntimeError("Set MONGODB_DATABASE before running this quickstart.")
     model = os.getenv("MONGODB_AUTOMATED_EMBEDDING_MODEL", "voyage-4")
     scope = f"sample-auto-embedding-{uuid4().hex}"
 
