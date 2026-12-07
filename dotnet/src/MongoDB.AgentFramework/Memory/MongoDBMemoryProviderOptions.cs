@@ -54,6 +54,18 @@ public sealed class MongoDBMemoryProviderOptions
     /// <summary>Gets or sets optional retention. Null stores permanent memories.</summary>
     public TimeSpan? Retention { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether the provider creates its Memory collection (when missing) and Vector Search index
+    /// automatically on first use (<see cref="MongoDBMemoryProvider.SearchAsync"/>/
+    /// <see cref="MongoDBMemoryProvider.StoreAsync"/>), for development. Defaults to <see langword="false"/>:
+    /// production deployments should keep index provisioning an explicit, separately privileged operation (see
+    /// docs/spec/features/index-management.md's least-privilege roles) via
+    /// <see cref="MongoDBMemoryProvider.EnsureVectorSearchIndexAsync"/> or <see cref="MongoDBMemoryIndexManager"/>.
+    /// When disabled and the index is missing, a search that would otherwise silently return no memories raises
+    /// a clear <see cref="MongoDBIndexMissingException"/> instead.
+    /// </summary>
+    public bool AutoCreateIndexes { get; set; }
+
     /// <summary>Validates all options without contacting MongoDB.</summary>
     public void Validate()
     {
@@ -122,6 +134,7 @@ public sealed class MongoDBMemoryProviderOptions
             RetrievalTimeout = RetrievalTimeout,
             PersistenceTimeout = PersistenceTimeout,
             Retention = Retention,
+            AutoCreateIndexes = AutoCreateIndexes,
         };
     }
 

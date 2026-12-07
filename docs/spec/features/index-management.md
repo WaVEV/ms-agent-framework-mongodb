@@ -40,8 +40,21 @@ await provider.EnsureIndexesAsync(waitUntilReady: true, timeout, cancellationTok
 ```
 
 `validate_*` MUST be read-only. `ensure_*` MUST be an explicit application/deployment action and MUST NOT be called by
-agent lifecycle hooks or direct search. A successful create/update command means the asynchronous build was accepted;
-it does not mean the index is queryable.
+agent lifecycle hooks or direct search, **except** through an explicit opt-in development option (`AutoCreateIndexes`,
+default `false`). That option exists so a developer can go from an empty database to a working agent without
+hand-provisioning indexes; when it is set, the provider MAY ensure its collection and the indexes its configuration
+requires on first use, at most once per provider instance, and MUST NOT do so when it is unset. Production deployments
+MUST keep index provisioning an explicit, separately privileged operation (see the least-privilege roles below). A
+successful create/update command means the asynchronous build was accepted; it does not mean the index is queryable.
+
+Index creation MUST tolerate a collection that does not exist yet: every ensure/create path (explicit or
+`AutoCreateIndexes`) creates the backing collection first, so first-run setup on a brand-new database does not fail.
+
+When a search-capable provider's index is missing, a query that would otherwise silently return no results MUST NOT
+look like a configured-but-empty store: on the empty-result path the provider checks whether the index it read exists
+and raises a clear typed missing-index error (or, with `AutoCreateIndexes` set, logs a warning once) instead of
+returning empty results. A one-call startup helper SHOULD validate or provision every configured provider's indexes at
+once.
 
 Validation MUST compare every applicable property:
 

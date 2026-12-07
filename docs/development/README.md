@@ -40,6 +40,7 @@ This documentation explains the implemented system at the code level. The
 ## Index Management
 
 - [.NET Index Management implementation](index-management/dotnet-index-management.md)
+- [.NET automatic index setup and first-run provisioning](index-management/dotnet-auto-index-setup.md)
 
 ## Ingestion
 

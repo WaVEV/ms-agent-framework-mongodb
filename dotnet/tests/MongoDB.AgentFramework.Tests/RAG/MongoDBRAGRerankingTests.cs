@@ -345,12 +345,24 @@ public sealed class MongoDBRAGRerankingTests
 
     private static MongoDBRAGProvider CreateProvider(
         RAGCollectionState state,
-        MongoDBRAGProviderOptions options) =>
-        options.SearchMode == MongoDBSearchMode.FullText
+        MongoDBRAGProviderOptions options)
+    {
+        // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); rerank tests that
+        // legitimately return no results stub a ready index of the kind the configured mode reads.
+        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
+        {
+            state.SearchIndexes.Add(
+                options.SearchMode == MongoDBSearchMode.FullText
+                    ? RAGIndexFixtures.ValidSearchIndex()
+                    : RAGIndexFixtures.ValidVectorIndex());
+        }
+
+        return options.SearchMode == MongoDBSearchMode.FullText
             ? new MongoDBRAGProvider(RAGCollectionProxy.Create(state), options)
             : new MongoDBRAGProvider(
                 RAGCollectionProxy.Create(state),
                 new RecordingEmbeddingGenerator(),
                 3,
                 options);
+    }
 }

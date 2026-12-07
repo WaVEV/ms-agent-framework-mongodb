@@ -36,6 +36,12 @@ internal sealed class CheckpointCollectionState
 
     public Exception? DeleteException { get; set; }
 
+    /// <summary>Records each <c>CreateCollectionAsync</c> call, proving a bounded once-per-instance ensure.</summary>
+    public int CreateCollectionCallCount { get; set; }
+
+    /// <summary>When set, <c>CreateCollectionAsync</c> fails with this exception.</summary>
+    public Exception? CreateCollectionException { get; set; }
+
     /// <summary>
     /// When set, every fake <c>FindAsync</c> call awaits this before returning -- used to prove
     /// <see cref="MongoDBCheckpointStoreOptions.PersistenceTimeout"/>/<c>RetrievalTimeout</c> is actually
@@ -188,6 +194,14 @@ internal class CheckpointFakeDatabaseProxy : DispatchProxy
             return CheckpointFakeSessionClientProxy.Create(State);
         }
 
+        if (targetMethod.Name == "CreateCollectionAsync")
+        {
+            State.CreateCollectionCallCount++;
+            return State.CreateCollectionException is not null
+                ? Task.FromException(State.CreateCollectionException)
+                : Task.CompletedTask;
+        }
+
         throw new NotSupportedException($"Unexpected database call: {targetMethod}");
     }
 
@@ -287,6 +301,8 @@ internal class CheckpointCollectionProxy : DispatchProxy
                 return BsonDocumentSerializer.Instance;
             case "get_Settings":
                 return new MongoCollectionSettings();
+            case "get_CollectionNamespace":
+                return new CollectionNamespace("test", "checkpoints");
             case "get_Database":
                 return CheckpointFakeDatabaseProxy.Create(State);
             case "get_Indexes":

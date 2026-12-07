@@ -590,6 +590,26 @@ ever need collection read/write/aggregate plus Search query permissions -- never
 identity that runs the `Ensure*`/`Update*`/`Drop*` calls, typically as a deployment-pipeline step. Exact
 built-in/custom MongoDB roles must still be verified against the target deployment before package publication.
 
+**First-run and development setup.** Every provider also supports an opt-in `AutoCreateIndexes` option (default
+`false`) that creates the provider's collection (when missing) and the indexes its configuration requires on first
+use -- so a developer can go from an empty database to a working agent without hand-provisioning indexes. It is
+strictly opt-in and intended for development; production deployments should keep index provisioning explicit and
+separately privileged as above. Every index Ensure/Create path (the facades, `EnsureVectorSearchIndexAsync`, and the
+History/Session/Checkpoint `EnsureIndexesAsync`) creates the backing collection first, so setup no longer fails on a
+brand-new database. When `AutoCreateIndexes` is off, a Memory or RAG query against a missing Vector Search/Search
+index no longer returns empty results silently: the empty-result path confirms the index exists and raises a clear
+`MongoDBIndexMissingException` instead (with `AutoCreateIndexes` on, it logs a warning once). For a single startup
+step spanning several providers, `MongoDBIndexSetup.EnsureAllAsync(...)` provisions and
+`MongoDBIndexSetup.ValidateAllAsync(...)` validates every configured provider's indexes at once:
+
+```csharp
+// One call at startup: provision everything the app uses (development), or validate-only (production gate).
+await MongoDBIndexSetup.EnsureAllAsync(history: history, sessions: sessions, memory: memory, rag: ragIndexManager,
+    waitForSearchIndexes: true);
+await MongoDBIndexSetup.ValidateAllAsync(history: history, sessions: sessions, checkpoints: checkpoints,
+    memory: memory, rag: ragIndexManager);
+```
+
 Run the sample after setting `MONGODB_URI` and `MONGODB_DATABASE` (optionally `MONGODB_MEMORY_COLLECTION` and
 `MONGODB_RAG_COLLECTION`):
 

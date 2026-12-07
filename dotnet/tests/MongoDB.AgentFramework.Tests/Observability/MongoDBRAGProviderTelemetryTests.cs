@@ -178,22 +178,41 @@ public sealed class MongoDBRAGProviderTelemetryTests
         RAGCollectionState state,
         RecordingEmbeddingGenerator? embeddings = null,
         MongoDBRAGProviderOptions? options = null,
-        ILogger<MongoDBRAGProvider>? logger = null) =>
-        new(
+        ILogger<MongoDBRAGProvider>? logger = null)
+    {
+        StubReadyIndexWhenEmpty(state, MongoDBSearchMode.VectorAnn);
+        return new(
             RAGCollectionProxy.Create(state),
             embeddings ?? new RecordingEmbeddingGenerator(),
             3,
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.VectorAnn },
             logger);
+    }
 
     private static MongoDBRAGProvider CreateFullTextProvider(
         RAGCollectionState state,
         MongoDBRAGProviderOptions? options = null,
-        ILogger<MongoDBRAGProvider>? logger = null) =>
-        new(
+        ILogger<MongoDBRAGProvider>? logger = null)
+    {
+        StubReadyIndexWhenEmpty(state, MongoDBSearchMode.FullText);
+        return new(
             RAGCollectionProxy.Create(state),
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.FullText },
             logger);
+    }
+
+    // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); telemetry tests that
+    // legitimately return no results stub a ready index so the empty outcome is recorded rather than failing.
+    private static void StubReadyIndexWhenEmpty(RAGCollectionState state, MongoDBSearchMode mode)
+    {
+        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
+        {
+            state.SearchIndexes.Add(
+                mode == MongoDBSearchMode.FullText
+                    ? RAGIndexFixtures.ValidSearchIndex()
+                    : RAGIndexFixtures.ValidVectorIndex());
+        }
+    }
 
     private static MongoConnectionException OfflineException(string message) =>
         new(

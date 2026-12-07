@@ -647,17 +647,33 @@ public sealed class MongoDBRAGProviderSearchTests
     private static MongoDBRAGProvider CreateProvider(
         RAGCollectionState state,
         RecordingEmbeddingGenerator? embeddings = null,
-        MongoDBRAGProviderOptions? options = null) =>
-        new(
+        MongoDBRAGProviderOptions? options = null)
+    {
+        // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); pipeline-shape tests
+        // that legitimately return no results stub a ready Vector Search index for the check to find.
+        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
+        {
+            state.SearchIndexes.Add(RAGIndexFixtures.ValidVectorIndex());
+        }
+
+        return new(
             RAGCollectionProxy.Create(state),
             embeddings ?? new RecordingEmbeddingGenerator(),
             3,
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.VectorAnn });
+    }
 
     private static MongoDBRAGProvider CreateFullTextProvider(
         RAGCollectionState state,
-        MongoDBRAGProviderOptions? options = null) =>
-        new(
+        MongoDBRAGProviderOptions? options = null)
+    {
+        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
+        {
+            state.SearchIndexes.Add(RAGIndexFixtures.ValidSearchIndex());
+        }
+
+        return new(
             RAGCollectionProxy.Create(state),
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.FullText });
+    }
 }

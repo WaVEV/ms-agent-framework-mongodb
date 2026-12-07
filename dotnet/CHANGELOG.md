@@ -27,6 +27,18 @@ for full detail.
   older than 9.0, self-managed/Atlas Local, or the feature disabled), as does a recognized server rejection of
   `$rerank` at retrieval time. VectorEnn is excluded (exact search cannot over-fetch a rerank candidate pool).
   See the `RAGReranking` sample for a side-by-side quality comparison.
+- Opt-in automatic index provisioning for development: `AutoCreateIndexes` on
+  `MongoDBMemoryProviderOptions`, `MongoDBRAGProviderOptions`, `MongoDBChatHistoryProviderOptions`,
+  `MongoDBAgentSessionStoreOptions`, and `MongoDBCheckpointStoreOptions` creates the provider's collection (when
+  missing) and the indexes its configuration requires on first use. All explicit index Ensure/Create paths
+  (`MongoDBMemoryIndexManager`, `MongoDBRAGIndexManager`, `MongoDBMemoryProvider.EnsureVectorSearchIndexAsync`,
+  and the History/Session/Checkpoint `EnsureIndexesAsync`) now create the backing collection first, so first-run
+  setup no longer fails on a brand-new database.
+- Missing-index detection on the Memory and RAG search paths: a query that would previously return empty results
+  against a missing Vector Search/Search index now raises a clear `MongoDBIndexMissingException` (or, with
+  `AutoCreateIndexes` set, logs a warning once) instead of looking like a configured-but-empty store.
+- `MongoDBIndexSetup.EnsureAllAsync`/`ValidateAllAsync`: an optional one-call startup helper that provisions or
+  validates every configured provider's indexes at once.
 
 ## [0.1.0-preview.1]
 
