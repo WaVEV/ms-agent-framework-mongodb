@@ -495,7 +495,34 @@ var hybridOptions = new MongoDBRAGProviderOptions
 await using var hybridRag = new MongoDBRAGProvider(
     database, "knowledge_chunks", embeddingGenerator, vectorDimensions: 1536, hybridOptions);
 IReadOnlyList<MongoDBRAGResult> hybridResults = await hybridRag.SearchAsync("What color do widgets ship in?");
+
+// Native reranking ($rerank): one option reorders VectorAnn, FullText, or HybridRrf results with a Voyage AI
+// reranking model running inside Atlas, so the most relevant chunks come first. Requires MongoDB Atlas on
+// MongoDB 9.0+ with Native Reranking enabled in Project Settings (unavailable on self-managed/Atlas Local;
+// rerank-3 models additionally require a dedicated M10+ cluster). The rerank score becomes Score and is also
+// exposed as RerankScore; ScoreDetails carries { retrievalScore, rerankScore, rerankModel }.
+var rerankOptions = new MongoDBRAGProviderOptions
+{
+    SearchMode = MongoDBSearchMode.HybridRrf,
+    VectorIndexName = "knowledge_vector_index",
+    SearchIndexName = "knowledge_search_index",
+    SearchTextFieldNames = ["text"],
+    TopK = 5,
+    EnableReranking = true,
+    RerankModel = "rerank-2.5",       // default; MongoDBRAGProviderOptions.DefaultRerankModel
+    RerankCandidateCount = 50,        // candidates reranked before narrowing to TopK (max 1000)
+    MandatoryFilter = filter,
+};
+
+await using var rerankRag = new MongoDBRAGProvider(
+    database, "knowledge_chunks", embeddingGenerator, vectorDimensions: 1536, rerankOptions);
+await rerankRag.ValidateRerankCapabilityAsync();  // fails fast and clearly on an unsupported deployment
+IReadOnlyList<MongoDBRAGResult> rerankedResults = await rerankRag.SearchAsync("What color do widgets ship in?");
 ```
+
+See `samples/RAGReranking` for a runnable side-by-side comparison of answer quality with and without reranking on
+the same knowledge base.
+
 
 This slice does not provision Vector Search or Search indexes itself; the target index/indexes must already exist
 before `MongoDBRAGProvider` connects. See [Index Management](#index-management) below for the separate facade that

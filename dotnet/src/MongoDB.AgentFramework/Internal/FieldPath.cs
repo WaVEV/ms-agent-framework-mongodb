@@ -20,6 +20,14 @@ internal static class FieldPath
     /// </summary>
     internal const string ReservedScoreDetailsAlias = "_ragScoreDetails";
 
+    /// <summary>
+    /// The reserved alias Hybrid's reranking pipeline uses to preserve <c>$rankFusion</c>'s native score before
+    /// <c>$rerank</c> overwrites <c>{ $meta: "score" }</c>; <see cref="FieldPath.ReservedScoreAlias"/> must end
+    /// that pipeline carrying the rerank score instead. Shares <see cref="Validate"/>'s collision guard with
+    /// <see cref="ReservedScoreAlias"/> so a configured field path can never collide with it.
+    /// </summary>
+    internal const string ReservedRetrievalScoreAlias = "_ragRetrievalScore";
+
     public static string Validate(string path, string optionName = "field path")
     {
         if (string.IsNullOrEmpty(path))
@@ -55,11 +63,12 @@ internal static class FieldPath
         }
 
         if (segments.Contains(ReservedScoreAlias, StringComparer.Ordinal) ||
-            segments.Contains(ReservedScoreDetailsAlias, StringComparer.Ordinal))
+            segments.Contains(ReservedScoreDetailsAlias, StringComparer.Ordinal) ||
+            segments.Contains(ReservedRetrievalScoreAlias, StringComparer.Ordinal))
         {
             throw new MongoDBConfigurationException(
-                $"{optionName} must not collide with reserved alias '{ReservedScoreAlias}' or " +
-                $"'{ReservedScoreDetailsAlias}'.");
+                $"{optionName} must not collide with reserved alias '{ReservedScoreAlias}', " +
+                $"'{ReservedScoreDetailsAlias}', or '{ReservedRetrievalScoreAlias}'.");
         }
 
         return path;

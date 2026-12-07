@@ -15,6 +15,20 @@ public sealed class MongoDBRAGProviderOptions
     /// <summary>The maximum number of metadata field paths.</summary>
     public const int MaxMetadataFieldNames = 50;
 
+    /// <summary>
+    /// The maximum number of documents MongoDB's native <c>$rerank</c> stage accepts per query
+    /// (<c>numDocsToRerank</c>), per the documented Atlas Native Reranking limit.
+    /// </summary>
+    public const int MaxRerankCandidates = 1000;
+
+    /// <summary>
+    /// The Voyage AI reranking model used when <see cref="EnableReranking"/> is set and
+    /// <see cref="RerankModel"/> is left unset. <c>rerank-2.5</c> is a generalist reranker available on every
+    /// Atlas Native Reranking tier; unlike <c>rerank-3</c>/<c>rerank-3-lite</c> it does not require a dedicated
+    /// (M10+) cluster, so it is the safest default.
+    /// </summary>
+    public const string DefaultRerankModel = "rerank-2.5";
+
     /// <summary>Gets or sets the retrieval strategy.</summary>
     public required MongoDBSearchMode SearchMode { get; set; }
 
@@ -80,10 +94,45 @@ public sealed class MongoDBRAGProviderOptions
     public int? TextCandidateLimit { get; set; }
 
     /// <summary>
+    /// Gets or sets whether a native <c>$rerank</c> stage is appended after the retrieval stage, reordering the
+    /// retrieved candidates with a Voyage AI reranking model so the most relevant chunks come first. Reranking
+    /// makes <see cref="MongoDBRAGResult.Score"/> the rerank relevance score and surfaces it again, alongside the
+    /// preserved retrieval score, in <see cref="MongoDBRAGResult.ScoreDetails"/>. Defaults to
+    /// <see langword="false"/>. Requires MongoDB Atlas on MongoDB 9.0+ with Native Reranking enabled in Project
+    /// Settings; it is not available on self-managed or Atlas Local deployments, and is supported for every
+    /// search mode except <see cref="MongoDBSearchMode.VectorEnn"/>, whose exact-scan contract cannot over-fetch
+    /// the candidates a reranker needs.
+    /// </summary>
+    public bool EnableReranking { get; set; }
+
+    /// <summary>
+    /// Gets or sets the Voyage AI reranking model name passed to <c>$rerank</c> (for example
+    /// <c>"rerank-2.5"</c>, <c>"rerank-3"</c>, or a lite variant). Defaults to <see cref="DefaultRerankModel"/>
+    /// when reranking is enabled; must be null or whitespace-free when reranking is disabled, and must not be
+    /// empty when reranking is enabled. <c>rerank-3</c> and <c>rerank-3-lite</c> additionally require a dedicated
+    /// (M10+) Atlas cluster.
+    /// </summary>
+    public string? RerankModel { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of retrieved candidates handed to <c>$rerank</c> (<c>numDocsToRerank</c>): the
+    /// candidate count before reranking, which the retrieval stage over-fetches to before <c>$rerank</c> returns
+    /// them re-sorted, after which the pipeline narrows to <see cref="TopK"/>. Defaults to
+    /// <see cref="TopK"/> (over-fetch retrieval inputs instead so the reranker still sees
+    /// <see cref="DefaultNumCandidates"/>-scale candidate pools in Hybrid RRF); when set explicitly it must be
+    /// between <see cref="TopK"/> and <see cref="MaxRerankCandidates"/>. Must be null when
+    /// <see cref="EnableReranking"/> is <see langword="false"/>.
+    /// </summary>
+    public int? RerankCandidateCount { get; set; }
+
+    /// <summary>
     /// Gets or sets whether <see cref="MongoDBSearchMode.HybridRrf"/> requests <c>$rankFusion</c>'s
     /// <c>scoreDetails</c> diagnostic metadata. Defaults to <see langword="false"/>, since MongoDB does not
     /// guarantee <c>scoreDetails</c>' internal shape (rag.md: "not a compatibility guarantee"). Must be
-    /// <see langword="false"/> for every mode other than <see cref="MongoDBSearchMode.HybridRrf"/>.
+    /// <see langword="false"/> for every mode other than <see cref="MongoDBSearchMode.HybridRrf"/>. When
+    /// <see cref="EnableReranking"/> is set, <c>$rankFusion</c>'s raw <c>scoreDetails</c> metadata keyword is
+    /// unavailable after <c>$rerank</c>, so the captured details document instead carries the preserved retrieval
+    /// and rerank scores regardless of this setting.
     /// </summary>
     public bool IncludeScoreDetails { get; set; }
 
@@ -118,6 +167,8 @@ public sealed class MongoDBRAGProviderOptions
         {
             throw new MongoDBConfigurationException($"TopK must be between 1 and {MaxTopK}.");
         }
+
+        ValidateRerankConfiguration();
 
         // Only validate the vector/search configuration a mode actually reads, per the search-mode option contract
         // in docs/spec/features/rag.md: vector-only modes must not require search index/field configuration, and
@@ -198,6 +249,9 @@ public sealed class MongoDBRAGProviderOptions
             TextWeight = TextWeight,
             VectorCandidateLimit = VectorCandidateLimit,
             TextCandidateLimit = TextCandidateLimit,
+            EnableReranking = EnableReranking,
+            RerankModel = RerankModel,
+            RerankCandidateCount = RerankCandidateCount,
             IncludeScoreDetails = IncludeScoreDetails,
             MandatoryFilter = MandatoryFilter,
             RetrievalTimeout = RetrievalTimeout,
@@ -275,6 +329,64 @@ public sealed class MongoDBRAGProviderOptions
     }
 
     /// <summary>
+    /// Guards the reranking options for every search mode. When reranking is disabled, a caller-configured
+    /// <see cref="RerankModel"/>/<see cref="RerankCandidateCount"/> would be silently unusable, so both must be
+    /// unset -- the same fail-fast contract <see cref="RequireHybridOnlyOptionsUnset"/> applies to the
+    /// Hybrid-only options. <see cref="MongoDBSearchMode.VectorEnn"/> cannot rerank at all: exact search is a
+    /// full scan whose contract returns exactly <c>limit</c> results, so the pipeline cannot over-fetch the
+    /// candidate pool a reranker needs, and configuring it would silently rerank only a <see cref="TopK"/>-sized
+    /// window.
+    /// </summary>
+    private void ValidateRerankConfiguration()
+    {
+        if (!EnableReranking)
+        {
+            if (RerankModel is not null)
+            {
+                throw new MongoDBConfigurationException(
+                    $"{nameof(RerankModel)} is only used when {nameof(EnableReranking)} is true.");
+            }
+
+            if (RerankCandidateCount is not null)
+            {
+                throw new MongoDBConfigurationException(
+                    $"{nameof(RerankCandidateCount)} is only used when {nameof(EnableReranking)} is true.");
+            }
+
+            return;
+        }
+
+        if (SearchMode == MongoDBSearchMode.VectorEnn)
+        {
+            throw new MongoDBConfigurationException(
+                $"{nameof(EnableReranking)} is not supported with {MongoDBSearchMode.VectorEnn}: exact search " +
+                "cannot over-fetch the candidate pool a reranker needs. Use VectorAnn, FullText, or HybridRrf.");
+        }
+
+        if (RerankModel is not null && string.IsNullOrWhiteSpace(RerankModel))
+        {
+            throw new MongoDBConfigurationException($"{nameof(RerankModel)} must not be empty.");
+        }
+
+        if (RerankCandidateCount is { } candidates)
+        {
+            if (candidates is < 1 or > MaxRerankCandidates)
+            {
+                throw new MongoDBConfigurationException(
+                    $"{nameof(RerankCandidateCount)} must be between 1 and {MaxRerankCandidates}.");
+            }
+
+            if (candidates < TopK)
+            {
+                // $rerank never expands the set it is handed, so a smaller candidate count would silently cap
+                // the final result count below the configured TopK.
+                throw new MongoDBConfigurationException(
+                    $"{nameof(RerankCandidateCount)} must be at least TopK.");
+            }
+        }
+    }
+
+    /// <summary>
     /// <c>$vectorSearch</c> requires its ANN candidate pool (<c>numCandidates</c>) to be at least its own result
     /// <c>limit</c>. For Hybrid, that limit is <see cref="VectorCandidateLimit"/> -- the vector input's own
     /// <c>$vectorSearch.limit</c> fed into <c>$rankFusion</c> -- not the final <see cref="TopK"/>, so this checks
@@ -300,6 +412,15 @@ public sealed class MongoDBRAGProviderOptions
     /// </summary>
     internal static int DefaultNumCandidates(int topK) =>
         Math.Min(MaxNumCandidates, Math.Max(topK * 10, 100));
+
+    /// <summary>
+    /// The effective candidate count handed to <c>$rerank</c> (<c>numDocsToRerank</c>): the configured
+    /// <see cref="RerankCandidateCount"/>, or <see cref="TopK"/> when unset. <see cref="TopK"/> suffices without
+    /// an explicit value because the retrieval stage still over-fetches its own inputs (Hybrid's per-branch
+    /// candidate limits), so the reranker re-sorts a pool at least this large even though the retrieval
+    /// stage's own output limit stays <see cref="TopK"/>.
+    /// </summary>
+    internal int EffectiveRerankCandidateCount() => RerankCandidateCount ?? TopK;
 
     private void ValidateSearchTextFieldNames()
     {

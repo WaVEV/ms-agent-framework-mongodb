@@ -29,10 +29,20 @@ public sealed record MongoDBRAGResult
     /// <param name="scoreDetails">
     /// The optional, MongoDB-native <c>$rankFusion</c> <c>scoreDetails</c> diagnostic document (populated only for
     /// <see cref="MongoDBSearchMode.HybridRrf"/> when explicitly requested via
-    /// <see cref="MongoDBRAGProviderOptions.IncludeScoreDetails"/>). Its shape is not a MongoDB compatibility
+    /// <see cref="MongoDBRAGProviderOptions.IncludeScoreDetails"/>, or -- when
+    /// <see cref="MongoDBRAGProviderOptions.EnableReranking"/> is set -- a document carrying the preserved
+    /// retrieval score (<c>retrievalScore</c>), the rerank relevance score (<c>rerankScore</c>), and the rerank
+    /// model (<c>rerankModel</c>), replacing <c>$rankFusion</c>'s raw <c>scoreDetails</c>, which is unavailable
+    /// after <c>$rerank</c>). Its shape is not a MongoDB compatibility
     /// guarantee, so it is exposed purely as an optional diagnostic payload distinct from <see cref="Score"/>. A
     /// defensive deep clone is stored and a fresh deep-clone snapshot is returned on every <see cref="ScoreDetails"/>
     /// access, matching <see cref="RawDocument"/>'s immutability semantics.
+    /// </param>
+    /// <param name="rerankScore">
+    /// The Voyage AI rerank relevance score from MongoDB's native <c>$rerank</c> stage, populated only when
+    /// <see cref="MongoDBRAGProviderOptions.EnableReranking"/> is set; <see langword="null"/> otherwise. When
+    /// present it equals <see cref="Score"/> (reranking makes the rerank score the result's ranking score) and is
+    /// also recorded in <see cref="ScoreDetails"/>.
     /// </param>
     public MongoDBRAGResult(
         string id,
@@ -42,7 +52,8 @@ public sealed record MongoDBRAGResult
         string? sourceUrl = null,
         IReadOnlyDictionary<string, BsonValue>? metadata = null,
         BsonDocument? rawDocument = null,
-        BsonDocument? scoreDetails = null)
+        BsonDocument? scoreDetails = null,
+        double? rerankScore = null)
     {
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -59,6 +70,7 @@ public sealed record MongoDBRAGResult
         Metadata = metadata is null ? ImmutableBsonMetadata.Empty : ImmutableBsonMetadata.CopyFrom(metadata);
         _rawDocument = rawDocument is null ? new BsonDocument() : (BsonDocument)rawDocument.DeepClone();
         _scoreDetails = scoreDetails is null ? null : (BsonDocument)scoreDetails.DeepClone();
+        RerankScore = rerankScore;
     }
 
     /// <summary>Gets the document identifier.</summary>
@@ -69,6 +81,13 @@ public sealed record MongoDBRAGResult
 
     /// <summary>Gets the MongoDB-native score; comparable only within the same mode and query.</summary>
     public double Score { get; }
+
+    /// <summary>
+    /// Gets the Voyage AI rerank relevance score from MongoDB's native <c>$rerank</c> stage, or
+    /// <see langword="null"/> when reranking is not enabled. Comparable only within the same rerank model and
+    /// query; it is not on the same scale as any retrieval score.
+    /// </summary>
+    public double? RerankScore { get; }
 
     /// <summary>Gets the optional attributed source title or name.</summary>
     public string? SourceName { get; }

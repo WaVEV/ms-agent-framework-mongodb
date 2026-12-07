@@ -368,4 +368,193 @@ public sealed class RAGPipelineBuilderTests
             stages[2]);
         Assert.DoesNotContain(stages, stage => stage.Contains("$project"));
     }
+
+    // -------------------------------------------------------------------------------------------------
+    // Native reranking ($rerank) pipelines.
+    // -------------------------------------------------------------------------------------------------
+
+    private static readonly RAGPipelineBuilder.RerankSpec Rerank =
+        new("blue widgets", ["text"], CandidateCount: 40, Model: "rerank-2.5", TopK: 5);
+
+    private static void AssertSharedRerankTail(BsonDocument[] stages, int rerankIndex, string retrievalScoreJson)
+    {
+        // $rerank carries the query text, chunk-text path, candidate count, and model exactly as configured.
+        BsonDocument rerank = stages[rerankIndex]["$rerank"].AsBsonDocument;
+        Assert.Equal("blue widgets", rerank["query"]["text"].AsString);
+        Assert.Equal("text", rerank["path"].AsString);
+        Assert.Equal(40, rerank["numDocsToRerank"].AsInt32);
+        Assert.Equal("rerank-2.5", rerank["model"].AsString);
+
+        // The final $limit (topK) comes strictly after $rerank: the reranker sees the full candidate pool and
+        // the pipeline narrows only after re-sorting.
+        Assert.Equal(new BsonDocument("$limit", 5), stages[rerankIndex + 1]);
+
+        // The tail $set re-aliases _ragScore to the rerank score and folds both scores plus the model into the
+        // shared score-details alias, with the retrieval score read from the given expression.
+        BsonDocument tail = stages[rerankIndex + 2]["$set"].AsBsonDocument;
+        Assert.Equal(
+            new BsonDocument("$meta", "score"),
+            tail[FieldPath.ReservedScoreAlias].AsBsonDocument);
+        BsonDocument details = tail[FieldPath.ReservedScoreDetailsAlias].AsBsonDocument;
+        Assert.Equal(BsonDocument.Parse(retrievalScoreJson), details["retrievalScore"]);
+        Assert.Equal(new BsonDocument("$meta", "score"), details["rerankScore"].AsBsonDocument);
+        Assert.Equal("rerank-2.5", details["rerankModel"].AsString);
+
+        // Never a narrowing $project, whatever the mode.
+        Assert.DoesNotContain(stages, stage => stage.Contains("$project"));
+    }
+
+    [Fact]
+    public void Vector_rerank_pipeline_over_fetches_the_retrieval_limit_then_reranks_to_topK()
+    {
+        BsonDocument[] stages = RAGPipelineBuilder.BuildVectorSearchPipeline(
+            indexName: "vector_index",
+            vectorFieldName: "embedding",
+            queryVector: QueryVector,
+            limit: 5,
+            exact: false,
+            numCandidates: 150,
+            filter: null,
+            Rerank);
+
+        // $vectorSearch widens its own limit to the rerank candidate count while keeping its ANN candidates and
+        // filter; the vector score is aliased BEFORE $rerank (which would otherwise overwrite $meta: "score").
+        Assert.Equal(5, stages.Length);
+        BsonDocument vectorSearch = stages[0]["$vectorSearch"].AsBsonDocument;
+        Assert.Equal(40, vectorSearch["limit"].AsInt32);
+        Assert.Equal(150, vectorSearch["numCandidates"].AsInt32);
+        Assert.Equal(
+            BsonDocument.Parse("""{"$set":{"_ragScore":{"$meta":"vectorSearchScore"}}}"""),
+            stages[1]);
+        AssertSharedRerankTail(stages, rerankIndex: 2, """{"$meta":"vectorSearchScore"}""");
+    }
+
+    [Fact]
+    public void Vector_rerank_pipeline_keeps_the_mandatory_filter_inside_vectorSearch()
+    {
+        BsonDocument filter = BsonDocument.Parse("""{"tenant_id":"tenant-a"}""");
+
+        BsonDocument[] stages = RAGPipelineBuilder.BuildVectorSearchPipeline(
+            indexName: "vector_index",
+            vectorFieldName: "embedding",
+            queryVector: QueryVector,
+            limit: 5,
+            exact: false,
+            numCandidates: 150,
+            filter: filter,
+            Rerank);
+
+        Assert.Equal(filter, stages[0]["$vectorSearch"]["filter"].AsBsonDocument);
+        Assert.DoesNotContain(stages, stage => stage.Contains("$match"));
+    }
+
+    [Fact]
+    public void FullText_rerank_pipeline_over_fetches_the_limit_then_reranks_to_topK()
+    {
+        BsonDocument[] stages = RAGPipelineBuilder.BuildFullTextSearchPipeline(
+            indexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: "blue widgets",
+            limit: 5,
+            filter: null,
+            Rerank);
+
+        // $search stays first, the $limit over-fetches to the rerank candidate count, and the search score is
+        // aliased before $rerank.
+        Assert.Equal(6, stages.Length);
+        Assert.True(stages[0].Contains("$search"));
+        Assert.Equal(new BsonDocument("$limit", 40), stages[1]);
+        Assert.Equal(
+            BsonDocument.Parse("""{"$set":{"_ragScore":{"$meta":"searchScore"}}}"""),
+            stages[2]);
+        AssertSharedRerankTail(stages, rerankIndex: 3, """{"$meta":"searchScore"}""");
+    }
+
+    [Fact]
+    public void Hybrid_rerank_pipeline_preserves_the_fused_score_before_rerank_overwrites_it()
+    {
+        BsonDocument[] stages = RAGPipelineBuilder.BuildHybridRankFusionPipeline(
+            vectorIndexName: "vector_index",
+            vectorFieldName: "embedding",
+            queryVector: QueryVector,
+            vectorNumCandidates: 150,
+            vectorCandidateLimit: 40,
+            vectorFilter: null,
+            searchIndexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: "blue widgets",
+            textCandidateLimit: 40,
+            searchFilter: null,
+            vectorWeight: 1.0,
+            textWeight: 1.0,
+            includeScoreDetails: false,
+            limit: 5,
+            Rerank);
+
+        // $rankFusion, then the candidate-count $limit, then a $set preserving the fused rank score under the
+        // retrieval-score alias (since $rerank replaces $meta: "score"), then the shared rerank tail reading the
+        // preserved field back.
+        Assert.Equal(6, stages.Length);
+        Assert.True(stages[0].Contains("$rankFusion"));
+        Assert.Equal(new BsonDocument("$limit", 40), stages[1]);
+        Assert.Equal(
+            BsonDocument.Parse("""{"$set":{"_ragRetrievalScore":{"$meta":"score"}}}"""),
+            stages[2]);
+        Assert.False(stages[2]["$set"].AsBsonDocument.Contains(FieldPath.ReservedScoreDetailsAlias));
+        AssertSharedRerankTail(
+            stages,
+            rerankIndex: 3,
+            """{"$getField":{"field":"_ragRetrievalScore","input":"$$ROOT"}}""");
+    }
+
+    [Fact]
+    public void Hybrid_rerank_pipeline_captures_scoreDetails_before_rerank_when_requested()
+    {
+        BsonDocument[] stages = RAGPipelineBuilder.BuildHybridRankFusionPipeline(
+            vectorIndexName: "vector_index",
+            vectorFieldName: "embedding",
+            queryVector: QueryVector,
+            vectorNumCandidates: 150,
+            vectorCandidateLimit: 40,
+            vectorFilter: null,
+            searchIndexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: "blue widgets",
+            textCandidateLimit: 40,
+            searchFilter: null,
+            vectorWeight: 1.0,
+            textWeight: 1.0,
+            includeScoreDetails: true,
+            limit: 5,
+            Rerank);
+
+        // scoreDetails metadata must be captured alongside the preserved fused score, BEFORE $rerank: after
+        // reranking the keyword would describe the rerank stage rather than $rankFusion.
+        BsonDocument preserve = stages[2]["$set"].AsBsonDocument;
+        Assert.Equal(
+            new BsonDocument("$meta", "score"),
+            preserve[FieldPath.ReservedRetrievalScoreAlias].AsBsonDocument);
+        Assert.Equal(
+            new BsonDocument("$meta", "scoreDetails"),
+            preserve[FieldPath.ReservedScoreDetailsAlias].AsBsonDocument);
+        Assert.True(stages[0]["$rankFusion"].AsBsonDocument["scoreDetails"].AsBoolean);
+    }
+
+    [Fact]
+    public void Rerank_stage_renders_multiple_paths_as_an_array()
+    {
+        var multiPath = new RAGPipelineBuilder.RerankSpec("blue widgets", ["title", "body"], 40, "rerank-2.5", 5);
+
+        BsonDocument[] stages = RAGPipelineBuilder.BuildFullTextSearchPipeline(
+            indexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: "blue widgets",
+            limit: 5,
+            filter: null,
+            multiPath);
+
+        Assert.Equal(
+            new BsonArray(["title", "body"]),
+            stages[3]["$rerank"]["path"].AsBsonArray);
+    }
 }

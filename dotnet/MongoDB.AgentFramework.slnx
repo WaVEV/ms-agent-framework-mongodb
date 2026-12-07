@@ -12,6 +12,7 @@
     <Project Path="samples/MongoDBDocumentLoader/MongoDBDocumentLoader.csproj" />
     <Project Path="samples/OnDemandRetrievalTool/OnDemandRetrievalTool.csproj" />
     <Project Path="samples/ParentDocumentRAGQuickstart/ParentDocumentRAGQuickstart.csproj" />
+    <Project Path="samples/RAGReranking/RAGReranking.csproj" />
     <Project Path="samples/RAGQuickstart/RAGQuickstart.csproj" />
     <Project Path="samples/SessionPersistenceQuickstart/SessionPersistenceQuickstart.csproj" />
     <Project Path="samples/StructuredMetadataRetrieval/StructuredMetadataRetrieval.csproj" />

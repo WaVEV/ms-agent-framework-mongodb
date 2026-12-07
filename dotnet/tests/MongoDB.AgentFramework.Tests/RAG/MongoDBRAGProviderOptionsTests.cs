@@ -463,4 +463,142 @@ public sealed class MongoDBRAGProviderOptionsTests
         Assert.Equal(84, copy.TextCandidateLimit);
         Assert.True(copy.IncludeScoreDetails);
     }
+
+    // -------------------------------------------------------------------------------------------------
+    // Native reranking ($rerank) options.
+    // -------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(MongoDBSearchMode.VectorAnn)]
+    [InlineData(MongoDBSearchMode.FullText)]
+    [InlineData(MongoDBSearchMode.HybridRrf)]
+    public void RerankingDefaultsAreValidForEverySupportedMode(MongoDBSearchMode mode)
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = mode,
+            EnableReranking = true,
+        };
+
+        options.Validate();
+    }
+
+    [Fact]
+    public void VectorEnnForbidsReranking()
+    {
+        // Exact search is a full scan whose contract returns exactly "limit" results; it cannot over-fetch the
+        // candidate pool a reranker needs, so reranking must be rejected rather than silently rerank only a
+        // TopK-sized window.
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorEnn,
+            EnableReranking = true,
+        };
+
+        MongoDBConfigurationException exception =
+            Assert.Throws<MongoDBConfigurationException>(options.Validate);
+        Assert.Contains(nameof(MongoDBRAGProviderOptions.EnableReranking), exception.Message);
+        Assert.Contains(nameof(MongoDBSearchMode.VectorEnn), exception.Message);
+    }
+
+    [Fact]
+    public void DisabledRerankingForbidsRerankModel()
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            RerankModel = "rerank-3",
+        };
+
+        Assert.Throws<MongoDBConfigurationException>(options.Validate);
+    }
+
+    [Fact]
+    public void DisabledRerankingForbidsRerankCandidateCount()
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            RerankCandidateCount = 50,
+        };
+
+        Assert.Throws<MongoDBConfigurationException>(options.Validate);
+    }
+
+    [Fact]
+    public void RerankModelMustNotBeEmptyWhenRerankingIsEnabled()
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            EnableReranking = true,
+            RerankModel = "  ",
+        };
+
+        Assert.Throws<MongoDBConfigurationException>(options.Validate);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(MongoDBRAGProviderOptions.MaxRerankCandidates + 1)]
+    public void RerankCandidateCountMustBeBounded(int candidates)
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            EnableReranking = true,
+            RerankCandidateCount = candidates,
+        };
+
+        Assert.Throws<MongoDBConfigurationException>(options.Validate);
+    }
+
+    [Fact]
+    public void RerankCandidateCountMustBeAtLeastTopK()
+    {
+        // $rerank never expands the set it is handed, so a smaller candidate count would silently cap the final
+        // result count below the configured TopK.
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            TopK = 10,
+            EnableReranking = true,
+            RerankCandidateCount = 9,
+        };
+
+        Assert.Throws<MongoDBConfigurationException>(options.Validate);
+    }
+
+    [Fact]
+    public void CopyPreservesRerankOptions()
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.HybridRrf,
+            EnableReranking = true,
+            RerankModel = "rerank-3",
+            RerankCandidateCount = 200,
+        };
+
+        MongoDBRAGProviderOptions copy = options.Copy();
+
+        Assert.True(copy.EnableReranking);
+        Assert.Equal("rerank-3", copy.RerankModel);
+        Assert.Equal(200, copy.RerankCandidateCount);
+        Assert.Equal(200, copy.EffectiveRerankCandidateCount());
+    }
+
+    [Fact]
+    public void EffectiveRerankCandidateCountDefaultsToTopK()
+    {
+        var options = new MongoDBRAGProviderOptions
+        {
+            SearchMode = MongoDBSearchMode.VectorAnn,
+            TopK = 7,
+            EnableReranking = true,
+        };
+
+        Assert.Equal(7, options.EffectiveRerankCandidateCount());
+    }
 }
