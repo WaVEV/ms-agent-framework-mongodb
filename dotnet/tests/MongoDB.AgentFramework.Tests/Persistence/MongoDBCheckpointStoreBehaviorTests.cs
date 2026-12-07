@@ -297,7 +297,7 @@ public sealed class MongoDBCheckpointStoreBehaviorTests
         // CheckpointManager.CreateJson accepts MongoDBCheckpointStore as an ICheckpointStore<JsonElement> --
         // real proof the store satisfies the framework's own manager factory. CheckpointManager.GetLatestCheckpointAsync
         // itself is intentionally NOT called here: it was added to the framework after this package's verified
-        // floor (present at 1.16.0, absent at 1.13.0 -- see
+        // floor (present on some intermediate versions, absent at the 1.13.0 floor and again by 1.28.0 -- see
         // docs/development/persistence/dotnet-checkpoint-contract-research.md), unlike the three JsonCheckpointStore
         // abstract hooks this store overrides, which are identical across the whole verified range. "Latest" is
         // instead computed the same way that convenience method itself is documented to: the last entry of

@@ -5,11 +5,11 @@
 .DESCRIPTION
     Every requested version receives exactly one report row, even when restore, build, dependency validation,
     tests, package creation, or consumer smoke fails. TRX, JSON, and Markdown evidence is retained under
-    artifacts/agent-framework-compat-results. The tracked [1.13.0,1.17.0) range is never edited or widened.
+    artifacts/agent-framework-compat-results. The tracked [1.13.0,1.29.0) range is never edited or widened.
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Versions = @('1.13.0', '1.16.0'),
+    [string[]]$Versions = @('1.13.0', '1.28.0'),
     [string]$Configuration = 'Release'
 )
 
@@ -58,7 +58,7 @@ function Write-Reports([System.Collections.Generic.List[object]]$Rows) {
     @"
 # MongoDB.AgentFramework compatibility report
 
-The package range remains `[1.13.0,1.17.0)`. These rows are drift/test evidence only and do not widen it.
+The package range remains `[1.13.0,1.29.0)`. These rows are drift/test evidence only and do not widen it.
 
 | Exact version | Result | Completed stage | Tests executed | Consumer smoke | Detail |
 | --- | --- | --- | ---: | --- | --- |

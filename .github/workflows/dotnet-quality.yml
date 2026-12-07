@@ -159,7 +159,7 @@ jobs:
     needs: resolve-agent-framework-versions
     # Compatibility-matrix gate for docs/spec/compatibility-migration.md: MongoDB.AgentFramework.csproj and
     # MongoDB.AgentFramework.Tests.csproj both reference Microsoft.Agents.AI.Abstractions/Workflows through a
-    # single $(AgentFrameworkVersion) MSBuild property that defaults to the tracked [1.13.0,1.17.0) range. This
+    # single $(AgentFrameworkVersion) MSBuild property that defaults to the tracked [1.13.0,1.29.0) range. This
     # job overrides that property to the dynamically resolved oldest and newest common listed stable versions that
     # still satisfy the package's declared support range. This is bound verification, not a
     # support-range widening, and uses

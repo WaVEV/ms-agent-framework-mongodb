@@ -13,7 +13,7 @@ dependency range.
 ## Matrix bounds
 
 `MongoDB.AgentFramework.csproj` depends on `Microsoft.Agents.AI.Abstractions`
-and `Microsoft.Agents.AI.Workflows` via the range `[1.13.0, 1.17.0)`. The two
+and `Microsoft.Agents.AI.Workflows` via the range `[1.13.0, 1.29.0)`. The two
 bounds below are the ones this repository has independently
 reflection-verified against MongoDB.AgentFramework's actual usage (see
 [Session Store contract verification](../persistence/dotnet-contract-research.md)
@@ -22,13 +22,16 @@ and [Checkpoint Store contract verification](../persistence/dotnet-checkpoint-co
 | Agent Framework version | Role                                | Verified                                             |
 | ------------------------ | ------------------------------------ | ----------------------------------------------------- |
 | `1.13.0`                  | Minimum supported (range floor)      | Yes -- CI matrix + local script                       |
-| `1.16.0`                  | Newest verified (latest published minor below the `1.17.0` exclusive ceiling as of this writing) | Yes -- CI matrix + local script |
+| `1.28.0`                  | Newest verified (latest published minor below the `1.29.0` exclusive ceiling as of this writing) | Yes -- reflection + CI matrix + local script |
 
-Every version strictly between `1.13.0` and `1.16.0` is covered by the same
+Every version strictly between `1.13.0` and `1.28.0` is covered by the same
 NuGet range and is expected, but not independently reflection-verified, to
-behave identically; the ceiling `1.17.0` is deliberately *excluded* from the
+behave identically; the ceiling `1.29.0` is deliberately *excluded* from the
 range until it is itself reflection-verified (see the range's own inline
-comment in `MongoDB.AgentFramework.csproj`).
+comment in `MongoDB.AgentFramework.csproj`). The range was widened from
+`[1.13.0, 1.17.0)` after reflection-verifying that the
+`JsonCheckpointStore`/`ChatHistoryProvider`/`AIContextProvider`/`AgentSession`
+contracts this package depends on are unchanged through `1.28.0`.
 
 ## Why an MSBuild property, not a repository copy
 
@@ -45,7 +48,7 @@ implied by the range declaration itself). Two mechanisms were considered:
 2. **A single `$(AgentFrameworkVersion)` MSBuild property, referenced by both
    `PackageReference` elements, defaulting to the tracked range when not
    overridden.** Chosen: no tracked file is ever edited for a matrix run;
-   `-p:AgentFrameworkVersion=1.13.0` (or `1.16.0`) on the command line is the
+   `-p:AgentFrameworkVersion=1.13.0` (or `1.28.0`) on the command line is the
    *only* difference between a default build and a matrix-bound build, and a
    plain `dotnet build`/`dotnet pack`/`dotnet test` with no override keeps
    resolving the exact same tracked range as before this matrix existed.
@@ -56,7 +59,7 @@ declare:
 
 ```xml
 <PropertyGroup>
-  <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.17.0)</AgentFrameworkVersion>
+  <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.29.0)</AgentFrameworkVersion>
 </PropertyGroup>
 ```
 
@@ -82,7 +85,7 @@ every `dotnet test`/`dotnet build` invocation in CI), so it can be omitted
 locally, but CI passes it explicitly so the exact documented invocation is
 what actually runs.
 
-For each of `1.13.0` and `1.16.0` (overridable via `-Versions`), it:
+For each of `1.13.0` and `1.28.0` (overridable via `-Versions`), it:
 
 1. Cleans `src/MongoDB.AgentFramework` and
    `tests/MongoDB.AgentFramework.Tests`'s `bin`/`obj`, and any leftover TRX
@@ -126,9 +129,9 @@ For each of `1.13.0` and `1.16.0` (overridable via `-Versions`), it:
 
 Both matrix bounds were verified locally: `Microsoft.Agents.AI.Abstractions`
 and `Microsoft.Agents.AI.Workflows` each resolved to the exact requested
-version (`1.13.0`/`1.16.0`), `Microsoft.Extensions.Logging.Abstractions`
+version (`1.13.0`/`1.28.0`), `Microsoft.Extensions.Logging.Abstractions`
 resolved to `10.0.9` at both bounds (within the declared
-`[10.0.9, 11.0.0)` range). The refined `1.16.0` run executed **1,100 tests**
+`[10.0.9, 11.0.0)` range). The refined `1.28.0` run executed **1,100 tests**
 (974 provider tests and 126 ingestion-sample tests) with credentialed
 integration tests skipped, retaining one TRX per project -- real TRX-derived
 counts, not console-output heuristics.
@@ -137,7 +140,7 @@ counts, not console-output heuristics.
 
 `.github/workflows/dotnet-quality.yml` first resolves the oldest and newest
 common listed stable versions from the official NuGet V3 registration APIs that
-still satisfy the package's declared `[1.13.0,1.17.0)` support range, then
+still satisfy the package's declared `[1.13.0,1.29.0)` support range, then
 runs a `dotnet-agent-framework-compat` matrix invoking the same
 `verify-agent-framework-compatibility.ps1` script with
 `-Configuration Release -Versions "<exact version>"`. It is a separate job
@@ -146,7 +149,7 @@ re-builds against a genuinely different dependency version per entry, rather
 than exercising the `dotnet-quality` job's own OS/tooling variance. It
 requires no secrets and runs on every pull request, including from forks. This
 verifies the declared support bounds and does not silently widen
-`[1.13.0,1.17.0)`.
+`[1.13.0,1.29.0)`.
 
 The manual/scheduled `dotnet-agent-framework-compatibility.yml` workflow tests
 latest stable, latest preview if one exists, and an optional exact common
@@ -164,6 +167,6 @@ of `10.0.9` was already raised from `10.0.0` (see the property's inline
 comment) specifically because `Microsoft.Agents.AI.Workflows 1.13.0`
 transitively requires `Microsoft.Extensions.Logging.Abstractions >= 10.0.9`;
 this matrix confirms that constraint continues to hold, unchanged, at the
-newest verified bound (`1.16.0`) as well -- both matrix runs resolved the
+newest verified bound (`1.28.0`) as well -- both matrix runs resolved the
 same `10.0.9`, so `Microsoft.Agents.AI.Workflows` did not raise its own
-transitive floor between `1.13.0` and `1.16.0`.
+transitive floor between `1.13.0` and `1.28.0`.

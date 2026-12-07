@@ -44,7 +44,7 @@ below rather than worked around.
   does not require a live deployment. Multi-targets every shipped TFM
   (`net8.0`/`net9.0`/`net10.0`), each run independently via `dotnet run -f`.
 - An explicit Microsoft Agent Framework compatibility matrix (`1.13.0`
-  minimum, `1.16.0` newest verified) exercised via an `$(AgentFrameworkVersion)`
+  minimum, `1.28.0` newest verified) exercised via an `$(AgentFrameworkVersion)`
   MSBuild property override -- see
   [.NET Agent Framework compatibility matrix](dotnet-agent-framework-compatibility-matrix.md).
 - A single orchestration script, `dotnet/scripts/verify-package.ps1`, that
@@ -97,7 +97,7 @@ below rather than worked around.
 Package dependency version ranges are the same verified ranges already
 established and tested by the feature slices (for example
 `Microsoft.Agents.AI.Abstractions`/`Microsoft.Agents.AI.Workflows`
-`[1.13.0, 1.17.0)`; see
+`[1.13.0, 1.29.0)`; see
 [Session Store contract verification](../persistence/dotnet-contract-research.md)
 and [Checkpoint Store contract verification](../persistence/dotnet-checkpoint-contract-research.md)).
 This packaging slice did not widen or narrow any previously verified range;
@@ -205,10 +205,10 @@ that happened to work before.
 Both Agent Framework `PackageReference` entries in
 `MongoDB.AgentFramework.csproj` (and the matching explicit reference in the
 test project) are expressed via a `$(AgentFrameworkVersion)` MSBuild
-property that defaults to the same `[1.13.0, 1.17.0)` range when not
+property that defaults to the same `[1.13.0, 1.29.0)` range when not
 overridden. This lets a CI matrix (or a local developer) pin the *exact*
 resolved version at either bound with `-p:AgentFrameworkVersion=1.13.0` (or
-`1.16.0`) without editing any tracked file, while an ordinary build/pack
+`1.28.0`) without editing any tracked file, while an ordinary build/pack
 with no override still resolves to the range's floor (`1.13.0`), preserving
 prior default behavior and the shipped package's range dependency. See
 [.NET Agent Framework compatibility matrix](dotnet-agent-framework-compatibility-matrix.md)
@@ -794,7 +794,7 @@ recorded output.
   Release` (restores `MongoDB.AgentFramework.Tests.csproj` -- which pulls in
   `MongoDB.AgentFramework.csproj` via `ProjectReference` -- and builds both
   projects with `-p:AgentFrameworkVersion` overridden to both `1.13.0` and
-  `1.16.0`; asserts the exact resolved `Microsoft.Agents.AI.Abstractions`/
+  `1.28.0`; asserts the exact resolved `Microsoft.Agents.AI.Abstractions`/
   `Workflows` versions at each bound from `project.assets.json`; confirms
   transitive `Microsoft.Extensions.Logging.Abstractions` stays at `10.0.9`
   -- within its declared range -- at both bounds; runs

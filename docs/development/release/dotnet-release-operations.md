@@ -104,7 +104,7 @@ JSON reports, custom SLSA predicate, and GitHub attestation bundle.
 
 ## Compatibility modes and evidence
 
-The package declaration remains `[1.13.0,1.17.0)`; dynamic drift results never
+The package declaration remains `[1.13.0,1.29.0)`; dynamic drift results never
 widen it. `dotnet-quality.yml` queries official NuGet V3 service/registration
 APIs and tests the oldest and newest **common listed stable**
 versions of `Microsoft.Agents.AI.Abstractions` and
@@ -119,7 +119,7 @@ same upstream-drift mode. Every row restores/tests/builds/packs and runs the
 local-feed consumer with both real dependencies pinned exactly. Artifacts
 contain TRX, JSON, and Markdown evidence.
 
-The fixed `1.13.0`/`1.16.0` rows remain the declared-range evidence until a
+The fixed `1.13.0`/`1.28.0` rows remain the declared-range evidence until a
 separate reviewed change updates the package range and compatibility claims.
 
 ## Local non-publishing rehearsal

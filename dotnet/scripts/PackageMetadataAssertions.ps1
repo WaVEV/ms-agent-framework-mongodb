@@ -102,10 +102,10 @@ function Test-NuspecAssertion {
     drift apart without a corresponding test/code review.
 #>
 $script:ExpectedNuspecDependenciesByPackageId = [ordered]@{
-    "Microsoft.Agents.AI.Abstractions"           = "[1.13.0,1.17.0)"
-    "Microsoft.Agents.AI.Workflows"               = "[1.13.0,1.17.0)"
-    "Microsoft.Extensions.AI.Abstractions"        = "[10.7.0,11.0.0)"
-    "Microsoft.Extensions.Logging.Abstractions"   = "[10.0.9,11.0.0)"
+    "Microsoft.Agents.AI.Abstractions"           = "[1.13.0,1.29.0)"
+    "Microsoft.Agents.AI.Workflows"               = "[1.13.0,1.29.0)"
+    "Microsoft.Extensions.AI.Abstractions"        = "[10.11.0,11.0.0)"
+    "Microsoft.Extensions.Logging.Abstractions"   = "[10.0.13,11.0.0)"
     "MongoDB.Driver"                              = "[3.10.0,4.0.0)"
 }
 

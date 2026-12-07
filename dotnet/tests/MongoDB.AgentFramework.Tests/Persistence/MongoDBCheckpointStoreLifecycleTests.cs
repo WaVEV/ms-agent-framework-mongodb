@@ -51,7 +51,7 @@ public sealed class MongoDBCheckpointStoreLifecycleTests
             new MongoDBCheckpointStore(
                 CheckpointCollectionProxy.Create(state),
                 ValidOptions,
-                () => new Version(1, 17, 0, 0)));
+                () => new Version(1, 29, 0, 0)));
     }
 
     [Fact]

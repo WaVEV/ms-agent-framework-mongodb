@@ -50,6 +50,27 @@ Unknown envelope or framework versions raise `MongoDBMappingException` with
 migration guidance. Schema version 2 is a breaking authorization-boundary change;
 version 1 data must be migrated rather than replayed in place.
 
+### Client-side versus service-managed history
+
+`MongoDBChatHistoryProvider` is a *client-side* history store. A chat client that
+keeps history on the service (the OpenAI/Azure OpenAI **Responses** client with
+stored output enabled, OpenAI Conversations, Microsoft Foundry agents) returns a
+`ConversationId` on the session, and MAF's `ChatClientAgent` refuses to combine
+that with any configured `ChatHistoryProvider` -- two stores for one conversation --
+throwing `InvalidOperationException` ("Only ConversationId or ChatHistoryProvider
+may be used, but not both") after the first model call. This is expected framework
+behavior, not a defect in this provider, and no code here can override it. The
+resolution lives in the consumer's agent setup:
+
+- Keep MongoDB as the history owner by disabling the client's stored output (the
+  Responses stored-output-disabled chat client), so it stops returning a
+  conversation id.
+- Or let the service own history by removing the `ChatHistoryProvider`.
+- Or, to share one agent definition across both client-managed and service-managed
+  frontends (for example AG-UI, which delegates history to the server), set
+  `ChatClientAgentOptions.ThrowOnChatHistoryProviderConflict = false` so the
+  conflict disengages the provider for that invocation instead of throwing.
+
 Internal sequence and reservation documents have deterministic IDs derived from
 the complete canonical scope. `FindOneAndUpdateAsync` atomically allocates a
 contiguous range, and a token-keyed reservation persists its original start before

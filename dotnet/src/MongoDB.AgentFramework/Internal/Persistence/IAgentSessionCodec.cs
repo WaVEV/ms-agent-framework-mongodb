@@ -6,7 +6,7 @@ namespace MongoDB.AgentFramework.Internal.Persistence;
 /// <summary>
 /// Narrow seam between <see cref="MongoDBAgentSessionStore"/>'s storage envelope and the public Agent Framework
 /// API used to turn an <see cref="AgentSession"/> into/from its JSON representation. As of
-/// <c>Microsoft.Agents.AI.Abstractions</c> 1.13.0 (verified current through 1.16.0; see
+/// <c>Microsoft.Agents.AI.Abstractions</c> 1.13.0 (verified current through 1.28.0; see
 /// docs/development/persistence/dotnet-contract-research.md) there is no public session-hosting persistence
 /// contract, so <see cref="AIAgentSessionCodec"/> is the only implementation, wrapping
 /// <see cref="AIAgent.SerializeSessionAsync"/>/<see cref="AIAgent.DeserializeSessionAsync"/>. If a future package

@@ -24,7 +24,7 @@ namespace MongoDB.AgentFramework;
 /// <para>
 /// <c>Microsoft.Agents.AI.Workflows</c> (verified at the pinned floor 1.13.0, with the
 /// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> abstract contract itself
-/// unchanged through the latest published 1.16.0; see
+/// unchanged through the latest verified 1.28.0; see
 /// docs/development/persistence/dotnet-checkpoint-contract-research.md) publishes exactly one public
 /// checkpoint-storage extension point: the abstract
 /// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> class, whose three abstract
@@ -44,8 +44,8 @@ namespace MongoDB.AgentFramework;
 /// <c>Microsoft.Agents.AI.Workflows.CheckpointManager</c> (a separate, non-abstract public type layered over
 /// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/>, not part of the extension
 /// contract itself) is <em>not</em> identical across the verified range: its convenience
-/// <c>GetLatestCheckpointAsync(string, CancellationToken)</c> method exists at 1.16.0 but not at the pinned
-/// floor 1.13.0 (verified by reflection; see
+/// <c>GetLatestCheckpointAsync(string, CancellationToken)</c> method is present only on some versions (absent at
+/// the pinned floor 1.13.0 and again removed by 1.28.0; verified by reflection -- see
 /// docs/development/persistence/dotnet-checkpoint-contract-research.md). Nothing in this type depends on that
 /// method; <see cref="RetrieveIndexAsync"/> always returns checkpoints in ascending, monotonic <c>sequence</c>
 /// order specifically so that any caller -- including one restricted to the 1.13.0 floor and using only
@@ -73,9 +73,13 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
 
     /// <summary>
     /// The upper bound (exclusive) of the resolved <c>Microsoft.Agents.AI.Workflows</c> assembly version this
-    /// build has verified. See docs/development/persistence/dotnet-checkpoint-contract-research.md.
+    /// build has verified. Verified through 1.28.0 by reflection (see
+    /// docs/development/persistence/dotnet-checkpoint-contract-research.md): the
+    /// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> abstract contract is
+    /// unchanged across the whole range, and the newer public <c>ICheckpointStore{T}</c> interface it implements
+    /// carries the same three members, so the range ceiling sits one minor above the last verified version.
     /// </summary>
-    internal static readonly Version MaximumSupportedFrameworkAssemblyVersionExclusive = new(1, 17, 0, 0);
+    internal static readonly Version MaximumSupportedFrameworkAssemblyVersionExclusive = new(1, 29, 0, 0);
 
     private const string CheckpointDocType = "checkpoint";
     private const string SequenceCounterDocType = "sequence_counter";
