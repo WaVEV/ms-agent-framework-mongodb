@@ -79,10 +79,10 @@ function New-ValidNuspecDependencyGroupFixture([string]$TargetFramework) {
     return [pscustomobject]@{
         targetFramework = $TargetFramework
         dependency      = @(
-            [pscustomobject]@{ id = "Microsoft.Agents.AI.Abstractions"; version = "[1.13.0, 1.17.0)" }
-            [pscustomobject]@{ id = "Microsoft.Agents.AI.Workflows"; version = "[1.13.0, 1.17.0)" }
-            [pscustomobject]@{ id = "Microsoft.Extensions.AI.Abstractions"; version = "[10.7.0, 11.0.0)" }
-            [pscustomobject]@{ id = "Microsoft.Extensions.Logging.Abstractions"; version = "[10.0.9, 11.0.0)" }
+            [pscustomobject]@{ id = "Microsoft.Agents.AI.Abstractions"; version = "[1.13.0, 1.29.0)" }
+            [pscustomobject]@{ id = "Microsoft.Agents.AI.Workflows"; version = "[1.13.0, 1.29.0)" }
+            [pscustomobject]@{ id = "Microsoft.Extensions.AI.Abstractions"; version = "[10.11.0, 11.0.0)" }
+            [pscustomobject]@{ id = "Microsoft.Extensions.Logging.Abstractions"; version = "[10.0.13, 11.0.0)" }
             [pscustomobject]@{ id = "MongoDB.Driver"; version = "[3.10.0, 4.0.0)" }
         )
     }

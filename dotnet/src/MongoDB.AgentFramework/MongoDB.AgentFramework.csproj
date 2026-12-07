@@ -93,23 +93,23 @@
       to the verified range below when not overridden, so a plain `dotnet build`/`dotnet pack`/`dotnet test`
       keeps shipping the same tracked range. CI's compatibility-matrix job (and
       dotnet/scripts/verify-agent-framework-compatibility.ps1 locally) pass
-      `-p:AgentFrameworkVersion=1.13.0` and `-p:AgentFrameworkVersion=1.16.0`, the reflection-verified min and
+      `-p:AgentFrameworkVersion=1.13.0` and `-p:AgentFrameworkVersion=1.28.0`, the reflection-verified min and
       newest versions, to restore/build/test against each exact version without ever editing this file.
 
-      Upper bound narrowed to the verified maximum next-minor: 1.13.0-1.16.0 have been reflection-verified to
+      Upper bound verified through 1.28.0: 1.13.0-1.28.0 have been reflection-verified to
       expose no public session-hosting persistence contract and a stable AIAgent assembly version scheme (see
       docs/development/persistence/dotnet-contract-research.md). MongoDBAgentSessionStore additionally rejects at
       runtime, via MongoDBAgentSessionStore's resolved-assembly-version check, if a package outside this verified
       range is ever loaded despite this constraint (e.g. a private feed override).
     -->
-    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.17.0)</AgentFrameworkVersion>
+    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.29.0)</AgentFrameworkVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Agents.AI.Abstractions" Version="$(AgentFrameworkVersion)" />
     <!--
       Same publisher/repository and verified range as Microsoft.Agents.AI.Abstractions above:
-      Microsoft.Agents.AI.Workflows 1.13.0-1.16.0 have been reflection-verified to expose exactly one public
+      Microsoft.Agents.AI.Workflows 1.13.0-1.28.0 have been reflection-verified to expose exactly one public
       checkpoint-storage extension point (Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore) with
       an identical abstract member contract across that range (see
       docs/development/persistence/dotnet-checkpoint-contract-research.md). MongoDBCheckpointStore additionally
@@ -117,14 +117,20 @@
       is ever loaded despite this constraint (e.g. a private feed override).
     -->
     <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="$(AgentFrameworkVersion)" />
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="[10.7.0,11.0.0)" />
     <!--
-      Floor raised to 10.0.9 (from 10.0.0): Microsoft.Agents.AI.Workflows 1.13.0 transitively requires
-      Microsoft.Extensions.Logging.Abstractions >= 10.0.9, so pinning lower here caused an NU1605 package
-      downgrade error once Microsoft.Agents.AI.Workflows was added. Verified stable at both compatibility-matrix
-      bounds (1.13.0 and 1.16.0); see docs/development/release/dotnet-agent-framework-compatibility-matrix.md.
+      Floor raised to 10.11.0 (from 10.7.0): the newest verified Agent Framework bound (1.28.0) transitively
+      requires Microsoft.Extensions.AI.Abstractions >= 10.11.0, so a lower floor triggered an NU1605 package
+      downgrade error when the matrix pins that bound. 10.11.0 still satisfies the 1.13.0 floor's >= 10.7.0
+      requirement, so the range stays valid across the whole verified span.
     -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.9,11.0.0)" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="[10.11.0,11.0.0)" />
+    <!--
+      Floor raised to 10.0.13 (from 10.0.9): the newest verified Agent Framework bound (Microsoft.Agents.AI.Workflows
+      1.28.0) transitively requires Microsoft.Extensions.Logging.Abstractions >= 10.0.13, so a lower floor triggered
+      an NU1605 package downgrade error when the matrix pins that bound. Verified stable at both compatibility-matrix
+      bounds (1.13.0 and 1.28.0); see docs/development/release/dotnet-agent-framework-compatibility-matrix.md.
+    -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.13,11.0.0)" />
     <PackageReference Include="MongoDB.Driver" Version="[3.10.0,4.0.0)" />
   </ItemGroup>
 

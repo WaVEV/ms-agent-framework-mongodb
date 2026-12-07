@@ -163,6 +163,28 @@ fail with migration guidance. History schema version 2 adds canonical scope
 discrimination and is a breaking authorization-boundary change; version 1
 collections require migration before replay or index provisioning.
 
+**Server-side (service-managed) history.** A `ChatHistoryProvider` keeps history
+*client-side*, in MongoDB. Some chat clients keep history on the *service* instead
+and return a `ConversationId` -- the OpenAI/Azure OpenAI **Responses** client (with
+stored output enabled), OpenAI Conversations, and Microsoft Foundry agents. MAF's
+`ChatClientAgent` refuses to combine the two stores for one conversation and throws
+`InvalidOperationException` ("Only ConversationId or ChatHistoryProvider may be
+used, but not both") when a service-managed client returns a conversation id while a
+`ChatHistoryProvider` is configured. This is expected framework behavior, not a
+defect in this package. Choose one history owner:
+
+- To keep MongoDB as the history store, disable the client's stored output so it
+  stops returning a conversation id (for the Responses client, use the
+  stored-output-disabled chat client), and keep `MongoDBChatHistoryProvider`.
+- To let the service own the history, remove the `ChatHistoryProvider` (the
+  `ConversationId` then points at server-side state you do not control).
+- To share one agent definition across both client-managed and service-managed
+  frontends (for example AG-UI, which delegates history to the server), set
+  `ChatClientAgentOptions.ThrowOnChatHistoryProviderConflict = false` (with
+  `WarnOnChatHistoryProviderConflict`/`ClearOnChatHistoryProviderConflict`) so the
+  conflict resolves by disengaging the provider for that invocation instead of
+  throwing.
+
 Run the sample after setting `MONGODB_URI` and `MONGODB_DATABASE`:
 
 ```powershell
@@ -177,7 +199,7 @@ sample's authorized session should be removed. See the
 
 ## Session Store
 
-`Microsoft.Agents.AI.Abstractions` (verified 1.13.0 through 1.16.0; see
+`Microsoft.Agents.AI.Abstractions` (verified 1.13.0 through 1.28.0; see
 [contract verification](../docs/development/persistence/dotnet-contract-research.md))
 exposes no public session-hosting persistence contract, so
 `MongoDBAgentSessionStore` is a **compatibility-blocked, non-1.0-complete**
@@ -185,7 +207,7 @@ facade over the public `AIAgent.SerializeSessionAsync`/`DeserializeSessionAsync`
 serialization surface rather than an implementation of a framework interface --
 there is none to implement yet. Every constructor validates the resolved
 `Microsoft.Agents.AI.Abstractions` assembly version against the verified range
-`[1.13.0, 1.17.0)` and fails closed (`MongoDBConfigurationException`) for any
+`[1.13.0, 1.29.0)` and fails closed (`MongoDBConfigurationException`) for any
 other resolved version, and the `PackageReference` itself is pinned to that
 same range.
 
@@ -277,14 +299,14 @@ and the
 
 ## Workflow Checkpoint Store
 
-`Microsoft.Agents.AI.Workflows` (verified 1.13.0 through 1.16.0; see
+`Microsoft.Agents.AI.Workflows` (verified 1.13.0 through 1.28.0; see
 [contract verification](../docs/development/persistence/dotnet-checkpoint-contract-research.md))
 publishes a real public checkpoint-storage extension point,
 `Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore`, and
 `MongoDBCheckpointStore` derives from it directly and implements all three
 required abstract hooks. Every constructor validates the resolved
 `Microsoft.Agents.AI.Workflows` assembly version against the verified range
-`[1.13.0, 1.17.0)` and fails closed (`MongoDBConfigurationException`) for any
+`[1.13.0, 1.29.0)` and fails closed (`MongoDBConfigurationException`) for any
 other resolved version, and the `PackageReference` itself is pinned to that
 same range.
 

@@ -19,7 +19,7 @@ implementation of the mapped slice's normative public-type requirement.**
 `MongoDBAgentSessionStore` to implement the supported public Agent Framework
 session-hosting contract. `Microsoft.Agents.AI.Abstractions` (resolved and
 verified at the pinned floor 1.13.0, and unchanged through the latest
-published 1.16.0) does not expose one -- see
+published 1.28.0) does not expose one -- see
 [dotnet-contract-research.md](dotnet-contract-research.md) for the full
 verification methodology and finding. This is an upstream framework gap, not
 a design choice this repository can resolve unilaterally: closing the
@@ -42,8 +42,8 @@ as closed.
 
 Because there is no framework contract to bind this facade's envelope shape
 to, the `Microsoft.Agents.AI.Abstractions` `PackageReference` is itself
-narrowed to the verified range `[1.13.0, 1.17.0)` (the next-minor exclusive
-upper bound above the last verified 1.16.0), and every constructor
+narrowed to the verified range `[1.13.0, 1.29.0)` (the next-minor exclusive
+upper bound above the last verified 1.28.0), and every constructor
 additionally inspects the *resolved* assembly version at runtime
 (`typeof(AIAgent).Assembly.GetName().Version`) and throws
 `MongoDBConfigurationException` for any version outside that same range --

@@ -21,7 +21,7 @@ namespace MongoDB.AgentFramework;
 /// <remarks>
 /// <para>
 /// <c>Microsoft.Agents.AI.Abstractions</c> (verified at the pinned floor 1.13.0, and unchanged through the
-/// latest published 1.16.0; see docs/development/persistence/dotnet-contract-research.md) does not expose a
+/// latest verified 1.28.0; see docs/development/persistence/dotnet-contract-research.md) does not expose a
 /// public session-hosting persistence contract for a MongoDB implementation to satisfy. This type is therefore a
 /// narrow facade over the public <see cref="AgentSession"/> serialization API
 /// (<see cref="AIAgent.SerializeSessionAsync"/>/<see cref="AIAgent.DeserializeSessionAsync"/>) rather than an
@@ -56,9 +56,12 @@ public sealed class MongoDBAgentSessionStore : IAsyncDisposable
 
     /// <summary>
     /// The upper bound (exclusive) of the resolved <c>Microsoft.Agents.AI.Abstractions</c> assembly version this
-    /// build has verified. See docs/development/persistence/dotnet-contract-research.md.
+    /// build has verified. Verified through 1.28.0 by reflection (see
+    /// docs/development/persistence/dotnet-contract-research.md): the <c>AgentSession</c>/<c>AgentSessionStateBag</c>/
+    /// <c>ChatHistoryProvider</c>/<c>AIContextProvider</c> surface this store and the History/RAG adapters depend on
+    /// is unchanged across the whole range, so the ceiling sits one minor above the last verified version.
     /// </summary>
-    internal static readonly Version MaximumSupportedFrameworkAssemblyVersionExclusive = new(1, 17, 0, 0);
+    internal static readonly Version MaximumSupportedFrameworkAssemblyVersionExclusive = new(1, 29, 0, 0);
 
     private readonly IMongoCollection<BsonDocument> _collection;
     private readonly MongoDBAgentSessionStoreOptions _options;

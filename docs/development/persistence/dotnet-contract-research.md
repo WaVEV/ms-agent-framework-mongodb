@@ -19,7 +19,7 @@ narrower facade?
 ## Resolved version
 
 `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj` pins
-`Microsoft.Agents.AI.Abstractions` to the verified range `[1.13.0,1.17.0)`. NuGet range
+`Microsoft.Agents.AI.Abstractions` to the verified range `[1.13.0,1.29.0)`. NuGet range
 resolution (verified in `obj/project.assets.json` after `dotnet restore`)
 selects the **lowest** version satisfying an open range absent a floating
 (`1.13.*`) specifier or a higher transitive constraint elsewhere in the
@@ -49,6 +49,21 @@ is **1.13.0**, not the newest version published to NuGet.
 exported-type set and DLL size at both ends of the checked range) exposes only
 the following session-related public types, and **no session-hosting
 persistence contract**:
+
+## Re-verification at 1.28.0 (range widened to `[1.13.0,1.29.0)`)
+
+The `Abstractions` surface this package depends on was re-verified by
+reflection against the newest published `Microsoft.Agents.AI.Abstractions`
+(1.28.0) before widening the range past the original `1.17.0` exclusive
+ceiling: `AgentSession` still exposes only `StateBag`/`GetService`,
+`ChatHistoryProvider` still exposes the same protected virtual
+`ProvideChatHistoryAsync`/`StoreChatHistoryAsync` hooks, and `AIContextProvider`
+still exposes the same `ProvideAIContextAsync`/`StoreAIContextAsync` hooks the
+RAG and Memory adapters override -- all unchanged. There is still no public
+session-hosting persistence contract. Because nothing this package depends on
+changed, the exclusive ceiling was raised from `1.17.0` to `1.29.0`, and both
+the `PackageReference` range and `MongoDBAgentSessionStore`'s two version
+constants were updated together.
 
 | Type | Role |
 | --- | --- |
@@ -153,11 +168,11 @@ version first.
 Because this research is a point-in-time reflection sample, not a permanent
 guarantee, the package additionally narrows
 `Microsoft.Agents.AI.Abstractions` to the verified range
-`[1.13.0,1.17.0)` (the pinned floor through the verified next-minor
+`[1.13.0,1.29.0)` (the pinned floor through the verified next-minor
 exclusive upper bound) in
 `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj`, and
 `MongoDBAgentSessionStore` inspects the loaded `AIAgent` assembly's
 informational version at construction, rejecting any resolved version outside
-`[1.13.0,1.17.0)` with a clear `MongoDBConfigurationException` naming the
+`[1.13.0,1.29.0)` with a clear `MongoDBConfigurationException` naming the
 detected and required versions, rather than silently trusting an unverified
 build.

@@ -16,7 +16,25 @@ for full detail.
 
 ## [Unreleased]
 
+### Changed
+
+- Widened the verified Microsoft Agent Framework range from `[1.13.0, 1.17.0)` to `[1.13.0, 1.29.0)` for both
+  `Microsoft.Agents.AI.Abstractions` and `Microsoft.Agents.AI.Workflows`, after reflection-verifying that the
+  `JsonCheckpointStore`, `ChatHistoryProvider`, `AIContextProvider`, and `AgentSession`/`AgentSessionStateBag`
+  contracts this package depends on are unchanged through the newest published `1.28.0`. `MongoDBCheckpointStore`
+  and `MongoDBAgentSessionStore` no longer fail closed on MAF 1.17-1.28. The `Microsoft.Extensions.AI.Abstractions`
+  and `Microsoft.Extensions.Logging.Abstractions` floors rose to `10.11.0`/`10.0.13` to satisfy the 1.28.0
+  transitive requirements (still within their existing `< 11.0.0` ceilings). See
+  docs/development/release/dotnet-agent-framework-compatibility-matrix.md.
+
 ### Added
+
+- Documented the expected `InvalidOperationException` ("Only ConversationId or ChatHistoryProvider may be used")
+  raised by MAF's `ChatClientAgent` when a service-managed-history chat client (the OpenAI/Azure OpenAI Responses
+  client with stored output, OpenAI Conversations, Foundry agents) is combined with `MongoDBChatHistoryProvider`,
+  with the three resolutions (disable stored output, drop the provider, or set
+  `ChatClientAgentOptions.ThrowOnChatHistoryProviderConflict = false`). See the
+  [.NET Chat History developer guide](../docs/development/history/dotnet-history.md).
 
 - Native reranking for `MongoDBRAGProvider`: `MongoDBRAGProviderOptions.EnableReranking`,
   `RerankModel` (default `rerank-2.5`), and `RerankCandidateCount` append MongoDB's native `$rerank` stage
