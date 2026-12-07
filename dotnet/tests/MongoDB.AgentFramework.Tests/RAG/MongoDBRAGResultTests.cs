@@ -155,4 +155,21 @@ public sealed class MongoDBRAGResultTests
 
         Assert.False(result.ScoreDetails!.Contains("mutated_via_getter"));
     }
+
+    [Fact]
+    public void RerankScoreDefaultsToNull()
+    {
+        var result = new MongoDBRAGResult("doc-1", "chunk text", 0.9);
+
+        Assert.Null(result.RerankScore);
+    }
+
+    [Fact]
+    public void PreservesRerankScore()
+    {
+        var result = new MongoDBRAGResult("doc-1", "chunk text", 0.9, rerankScore: 0.42);
+
+        Assert.Equal(0.9, result.Score);
+        Assert.Equal(0.42, result.RerankScore);
+    }
 }

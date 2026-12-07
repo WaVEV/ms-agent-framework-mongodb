@@ -297,6 +297,7 @@ page.
 | Vector ENN | Vector Search with exact query support | Current exact-search minimum | Vector Search | `exact` option support |
 | Full text | MongoDB Search capable | Deployment-specific | Search | `$search` aggregation support |
 | Hybrid RRF | Search and Vector Search capable | MongoDB 8.0+ | Vector Search + Search | `$rankFusion` support or validated BSON fallback |
+| Native reranking (`$rerank`, any supported mode above) | MongoDB Atlas only; Native Reranking enabled in Project Settings | MongoDB 9.0+ | None of its own (rides the retrieval mode's indexes) | `$rerank` stage support (driver 3.x: BSON stage) |
 | Score fusion | Out of scope | Not applicable | Not applicable | Not implemented |
 
 Capability evaluation MUST consider:
@@ -455,11 +456,29 @@ filters from non-negotiable authorization filters.
 
 ### Retrieval strategy extensions
 
-The provider returns score order from MongoDB. Optional sample-only post-retrieval strategies are:
+The provider returns score order from MongoDB, with one MongoDB-native exception: **native reranking**. When
+explicitly enabled, the provider appends a `$rerank` stage (Atlas Native Reranking, GA on MongoDB Atlas with
+MongoDB 9.0+, using Voyage AI reranking models) after the retrieval stage:
+
+- A single option turns it on for Vector ANN, full-text, and Hybrid RRF retrieval; Vector ENN is excluded because
+  exact search cannot over-fetch the candidate pool a reranker needs.
+- The model (for example `rerank-2.5`, `rerank-3`), the pre-rerank candidate count (`numDocsToRerank`, bounded by
+  MongoDB's documented maximum of 1000), and the post-rerank top-K are configurable; the candidate count MUST be
+  at least `topK`.
+- The rerank relevance score becomes the result's ranking `Score`; the preserved retrieval score, the rerank
+  score, and the rerank model are surfaced together as score details.
+- Capability evaluation MUST fail clearly (MongoDB 9.0+ version gate, and a recognized server rejection of
+  `$rerank` mapped to a capability error): native reranking is unavailable on self-managed or Atlas Local
+  deployments and requires Native Reranking enabled in Atlas Project Settings. Detection MUST be cacheable for a
+  bounded interval and explicitly refreshable.
+- `$rerank` MUST NOT be placed inside `$rankFusion` or `$scoreFusion` input pipelines (MongoDB forbids it there);
+  it runs on the fused output.
+
+Other optional sample-only post-retrieval strategies are:
 
 - minimum score threshold, with mode-specific semantics
 - Maximal Marginal Relevance or other diversification over a bounded candidate set
-- metadata-aware or model-based reranking
+- metadata-aware or model-based reranking beyond the MongoDB-native `$rerank` stage above
 - duplicate-content suppression
 - contextual compression and token-budget trimming
 

@@ -8,8 +8,10 @@ const MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.MinimumContinuationTo
 const MongoDB.AgentFramework.MongoDBRAGFilter.MaxLogicalOperands = 50 -> int
 const MongoDB.AgentFramework.MongoDBRAGFilter.MaxMembershipValues = 200 -> int
 const MongoDB.AgentFramework.MongoDBRAGFilter.MaxNestingDepth = 6 -> int
+const MongoDB.AgentFramework.MongoDBRAGProviderOptions.DefaultRerankModel = "rerank-2.5" -> string!
 const MongoDB.AgentFramework.MongoDBRAGProviderOptions.MaxMetadataFieldNames = 50 -> int
 const MongoDB.AgentFramework.MongoDBRAGProviderOptions.MaxNumCandidates = 10000 -> int
+const MongoDB.AgentFramework.MongoDBRAGProviderOptions.MaxRerankCandidates = 1000 -> int
 const MongoDB.AgentFramework.MongoDBRAGProviderOptions.MaxSearchTextFieldNames = 20 -> int
 const MongoDB.AgentFramework.MongoDBRAGProviderOptions.MaxTopK = 1000 -> int
 MongoDB.AgentFramework.MongoDBAgentSessionPage
@@ -438,10 +440,13 @@ MongoDB.AgentFramework.MongoDBRAGProvider.MongoDBRAGProvider(string! connectionS
 MongoDB.AgentFramework.MongoDBRAGProvider.OwnsClient.get -> bool
 MongoDB.AgentFramework.MongoDBRAGProvider.SearchAsync(string! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<MongoDB.AgentFramework.MongoDBRAGResult!>!>!
 MongoDB.AgentFramework.MongoDBRAGProvider.ValidateHybridSearchCapabilityAsync(bool requireReady = true, bool refresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+MongoDB.AgentFramework.MongoDBRAGProvider.ValidateRerankCapabilityAsync(bool refresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBRAGProvider.ValidateSearchIndexAsync(bool requireReady = true, bool refresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBRAGProviderOptions
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.ChunkTextFieldName.get -> string!
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.ChunkTextFieldName.set -> void
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.EnableReranking.get -> bool
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.EnableReranking.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.IdFieldName.get -> string!
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.IdFieldName.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.IncludeScoreDetails.get -> bool
@@ -453,6 +458,10 @@ MongoDB.AgentFramework.MongoDBRAGProviderOptions.MetadataFieldNames.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.MongoDBRAGProviderOptions() -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.NumCandidates.get -> int?
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.NumCandidates.set -> void
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.RerankCandidateCount.get -> int?
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.RerankCandidateCount.set -> void
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.RerankModel.get -> string?
+MongoDB.AgentFramework.MongoDBRAGProviderOptions.RerankModel.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.RetrievalTimeout.get -> System.TimeSpan?
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.RetrievalTimeout.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.SearchIndexName.get -> string!
@@ -485,8 +494,9 @@ MongoDB.AgentFramework.MongoDBRAGResult.<Clone>$() -> MongoDB.AgentFramework.Mon
 MongoDB.AgentFramework.MongoDBRAGResult.Equals(MongoDB.AgentFramework.MongoDBRAGResult? other) -> bool
 MongoDB.AgentFramework.MongoDBRAGResult.Id.get -> string!
 MongoDB.AgentFramework.MongoDBRAGResult.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, MongoDB.Bson.BsonValue!>!
-MongoDB.AgentFramework.MongoDBRAGResult.MongoDBRAGResult(string! id, string! text, double score, string? sourceName = null, string? sourceUrl = null, System.Collections.Generic.IReadOnlyDictionary<string!, MongoDB.Bson.BsonValue!>? metadata = null, MongoDB.Bson.BsonDocument? rawDocument = null, MongoDB.Bson.BsonDocument? scoreDetails = null) -> void
+MongoDB.AgentFramework.MongoDBRAGResult.MongoDBRAGResult(string! id, string! text, double score, string? sourceName = null, string? sourceUrl = null, System.Collections.Generic.IReadOnlyDictionary<string!, MongoDB.Bson.BsonValue!>? metadata = null, MongoDB.Bson.BsonDocument? rawDocument = null, MongoDB.Bson.BsonDocument? scoreDetails = null, double? rerankScore = null) -> void
 MongoDB.AgentFramework.MongoDBRAGResult.RawDocument.get -> MongoDB.Bson.BsonDocument!
+MongoDB.AgentFramework.MongoDBRAGResult.RerankScore.get -> double?
 MongoDB.AgentFramework.MongoDBRAGResult.Score.get -> double
 MongoDB.AgentFramework.MongoDBRAGResult.ScoreDetails.get -> MongoDB.Bson.BsonDocument?
 MongoDB.AgentFramework.MongoDBRAGResult.SourceName.get -> string?

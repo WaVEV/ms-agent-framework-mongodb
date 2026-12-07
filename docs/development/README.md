@@ -31,6 +31,7 @@ This documentation explains the implemented system at the code level. The
 - [.NET Vector RAG (ANN/ENN) direct search and context adapter](rag/dotnet-rag-vector-search.md)
 - [.NET FullText RAG direct search](rag/dotnet-rag-full-text-search.md)
 - [.NET HybridRrf RAG direct search](rag/dotnet-rag-hybrid-rrf.md)
+- [.NET native reranking ($rerank) for RAG](rag/dotnet-rag-native-reranking.md)
 - [Python RAG contracts and typed filters](rag/python-contracts.md)
 - [Python Vector Search implementation](rag/python-vector.md)
 - [Python full-text Search implementation](rag/python-full-text.md)

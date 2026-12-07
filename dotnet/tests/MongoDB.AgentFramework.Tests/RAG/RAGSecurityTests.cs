@@ -133,11 +133,15 @@ public sealed class RAGSecurityTests
         // accidentally build a pipeline that silently drops a configured, translated filter.
         MethodInfo[] builders =
         [
-            typeof(RAGPipelineBuilder).GetMethod(nameof(RAGPipelineBuilder.BuildVectorSearchPipeline))!,
-            typeof(RAGPipelineBuilder).GetMethod(nameof(RAGPipelineBuilder.BuildFullTextSearchPipeline))!,
-            typeof(RAGPipelineBuilder).GetMethod(nameof(RAGPipelineBuilder.BuildHybridRankFusionPipeline))!,
+            .. typeof(RAGPipelineBuilder).GetMethods()
+                .Where(m => m.Name is
+                    nameof(RAGPipelineBuilder.BuildVectorSearchPipeline) or
+                    nameof(RAGPipelineBuilder.BuildFullTextSearchPipeline) or
+                    nameof(RAGPipelineBuilder.BuildHybridRankFusionPipeline)),
         ];
 
+        // The reranking overload of each entry point must hold the same guarantee as its base overload.
+        Assert.Equal(6, builders.Length);
         foreach (MethodInfo builder in builders)
         {
             Assert.Contains(

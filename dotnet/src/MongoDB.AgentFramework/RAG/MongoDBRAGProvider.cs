@@ -36,8 +36,22 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
     /// </summary>
     private static readonly TimeSpan HybridCapabilityValidationCacheDuration = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long a successful <see cref="ValidateRerankCapabilityAsync"/> result is trusted, mirroring
+    /// <see cref="HybridCapabilityValidationCacheDuration"/>'s "no forced extra round trip per query" design for
+    /// the <c>$rerank</c> server-version gate.
+    /// </summary>
+    private static readonly TimeSpan RerankCapabilityValidationCacheDuration = TimeSpan.FromSeconds(30);
+
     /// <summary>The minimum MongoDB server major version that supports the <c>$rankFusion</c> aggregation stage.</summary>
     private const int MinimumHybridServerMajorVersion = 8;
+
+    /// <summary>
+    /// The minimum MongoDB server major version that supports the native <c>$rerank</c> aggregation stage, per
+    /// the Atlas Native Reranking requirements (MongoDB 9.0+, Atlas-only with Native Reranking enabled in
+    /// Project Settings).
+    /// </summary>
+    private const int MinimumRerankServerMajorVersion = 9;
 
     private readonly IMongoCollection<BsonDocument> _collection;
     private readonly IEmbeddingGenerator<string, Embedding<float>>? _embeddingGenerator;
@@ -47,6 +61,7 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
     private readonly ILogger<MongoDBRAGProvider> _logger;
     private (DateTimeOffset ValidatedAt, bool RequireReady)? _searchIndexValidation;
     private (DateTimeOffset ValidatedAt, bool RequireReady)? _hybridCapabilityValidation;
+    private DateTimeOffset? _rerankCapabilityValidatedAt;
 
     /// <summary>
     /// Test-only seam controlling the clock <see cref="ValidateSearchIndexAsync"/> uses for its bounded cache;
@@ -589,7 +604,10 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
             return;
         }
 
-        await RequireServerVersionAsync(cancellationToken).ConfigureAwait(false);
+        await RequireServerVersionAsync(
+            MinimumHybridServerMajorVersion,
+            $"'{MongoDBSearchMode.HybridRrf}' ($rankFusion support)",
+            cancellationToken).ConfigureAwait(false);
 
         BsonDocument vectorIndex = await MongoDBSearchIndexes.FindAsync(
             _collection.SearchIndexes,
@@ -620,6 +638,61 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
         _hybridCapabilityValidation = searchResult.DynamicMappingFieldsUnverified
             ? null
             : (TimeProvider.GetUtcNow(), requireReady);
+    }
+
+    /// <summary>
+    /// Validates the deployment capability native reranking requires (MongoDB 9.0+ for the <c>$rerank</c>
+    /// aggregation stage) without ever mutating MongoDB. <see cref="SearchAsync(string, CancellationToken)"/>
+    /// calls this before every reranking retrieval (never silently surfacing an unsupported deployment as a
+    /// generic retrieval failure), but a successful result is cached for a bounded interval (see
+    /// <see cref="RerankCapabilityValidationCacheDuration"/>) so a query does not pay for the extra round trip on
+    /// every call; pass <paramref name="refresh"/><c>: true</c> to force a fresh check regardless of the cache.
+    /// The version gate cannot detect every unsupported topology on its own -- Atlas Native Reranking also
+    /// requires the feature enabled in Project Settings and is unavailable on self-managed/Atlas Local
+    /// deployments regardless of reported version -- so a recognized server rejection of <c>$rerank</c> is still
+    /// mapped to <see cref="MongoDBCapabilityException"/> at retrieval time even after this check passes.
+    /// </summary>
+    /// <param name="refresh">When <c>true</c>, bypasses the cache and re-inspects the server version.</param>
+    /// <param name="cancellationToken">A token used to cancel the check.</param>
+    /// <exception cref="MongoDBCapabilityException">
+    /// <see cref="MongoDBRAGProviderOptions.EnableReranking"/> is not set, the connected server reports a major
+    /// version below 9, or the deployment could not be inspected.
+    /// </exception>
+    public Task ValidateRerankCapabilityAsync(
+        bool refresh = false,
+        CancellationToken cancellationToken = default) =>
+        MongoDBTelemetry.TrackAsync(
+            _logger,
+            MongoDBTelemetryFeature.Rag,
+            MongoDBTelemetryOperation.ValidateIndex,
+            mode: null,
+            () => ValidateRerankCapabilityInnerAsync(refresh, cancellationToken),
+            static () => new MongoDBTelemetryResult(MongoDBTelemetryOutcome.Success, null, null),
+            cancellationToken);
+
+    private async Task ValidateRerankCapabilityInnerAsync(bool refresh, CancellationToken cancellationToken)
+    {
+        if (!_options.EnableReranking)
+        {
+            throw new MongoDBCapabilityException(
+                $"{nameof(ValidateRerankCapabilityAsync)} validates the MongoDB " +
+                $"{MinimumRerankServerMajorVersion}.0+ deployment capability required by " +
+                $"{nameof(MongoDBRAGProviderOptions.EnableReranking)}; reranking is not enabled on this " +
+                "provider's options.");
+        }
+
+        if (!refresh &&
+            _rerankCapabilityValidatedAt is { } cached &&
+            TimeProvider.GetUtcNow() - cached < RerankCapabilityValidationCacheDuration)
+        {
+            return;
+        }
+
+        await RequireServerVersionAsync(
+            MinimumRerankServerMajorVersion,
+            $"native reranking ($rerank with the '{_options.RerankModel ?? MongoDBRAGProviderOptions.DefaultRerankModel}' model)",
+            cancellationToken).ConfigureAwait(false);
+        _rerankCapabilityValidatedAt = TimeProvider.GetUtcNow();
     }
 
     /// <summary>
@@ -731,6 +804,15 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
             await ValidateHybridSearchCapabilityAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
+        // The same fail-fast design as Hybrid's pre-check: a deployment too old for $rerank (or one where the
+        // version gate cannot see the real rejection, for example Native Reranking disabled in Atlas Project
+        // Settings, self-managed, or Atlas Local) must never surface as a generic retrieval failure. The bounded
+        // cache keeps this from costing a network round trip on every call.
+        if (_options.EnableReranking)
+        {
+            await ValidateRerankCapabilityAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
         BsonDocument[] stages = _options.SearchMode switch
         {
             MongoDBSearchMode.FullText => BuildFullTextSearchStages(validQuery),
@@ -765,6 +847,16 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
                 "required). Call ValidateHybridSearchCapabilityAsync for a full capability diagnosis.",
                 exception);
         }
+        catch (MongoCommandException exception)
+            when (_options.EnableReranking && IsUnsupportedRerankError(exception))
+        {
+            throw new MongoDBCapabilityException(
+                "The connected MongoDB deployment rejected the $rerank aggregation stage; native reranking " +
+                "requires MongoDB Atlas on MongoDB 9.0+ with Native Reranking enabled in Project Settings, and " +
+                "is unavailable on self-managed or Atlas Local deployments. Call ValidateRerankCapabilityAsync " +
+                "for a full capability diagnosis.",
+                exception);
+        }
         catch (MongoException exception)
         {
             throw new MongoDBRetrievalException("MongoDB RAG retrieval failed.", exception);
@@ -782,6 +874,21 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
         (exception.ErrorMessage is { } message &&
          message.Contains("rankfusion", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Recognizes a server command failure indicating the connected deployment does not support the native
+    /// <c>$rerank</c> stage or does not have Native Reranking enabled: an "unrecognized pipeline stage"/"command
+    /// not supported" server error code, or an error message explicitly naming <c>rerank</c> (for example
+    /// "Unrecognized pipeline stage name: '$rerank'" on a pre-9.0, self-managed, Atlas Local, or
+    /// feature-disabled deployment). Anything else is a generic <see cref="MongoDBRetrievalException"/>, matching
+    /// every other retrieval failure. The rerank score model name contains "rerank" too, but the filter runs on
+    /// the server-rejected stage/error, not on configuration, so a model-name typo surfaces as a retrieval error
+    /// unless the server itself names reranking in the rejection.
+    /// </summary>
+    private static bool IsUnsupportedRerankError(MongoCommandException exception) =>
+        exception.Code is 40324 or 115 ||
+        (exception.ErrorMessage is { } message &&
+         message.Contains("rerank", StringComparison.OrdinalIgnoreCase));
+
     private async Task<BsonDocument[]> BuildVectorSearchStagesAsync(string query, CancellationToken cancellationToken)
     {
         float[] vector = (await EmbedAsync([query], cancellationToken).ConfigureAwait(false))[0];
@@ -790,6 +897,22 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
             ? null
             : _options.NumCandidates ?? MongoDBRAGProviderOptions.DefaultNumCandidates(_options.TopK);
         BsonDocument? filter = RAGFilterTranslator.TranslateVectorFilter(_options.MandatoryFilter);
+        if (CreateRerankSpec(query) is { } rerank)
+        {
+            // The rerank candidate count, not TopK, becomes $vectorSearch.limit so the reranker re-sorts a real
+            // candidate pool; numCandidates (already >= TopK by validation) must also cover the wider limit,
+            // which $vectorSearch requires.
+            return RAGPipelineBuilder.BuildVectorSearchPipeline(
+                _options.VectorIndexName,
+                _options.VectorFieldName,
+                vector,
+                _options.TopK,
+                exact,
+                Math.Max(numCandidates ?? 0, rerank.CandidateCount),
+                filter,
+                rerank);
+        }
+
         return RAGPipelineBuilder.BuildVectorSearchPipeline(
             _options.VectorIndexName,
             _options.VectorFieldName,
@@ -803,6 +926,17 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
     private BsonDocument[] BuildFullTextSearchStages(string query)
     {
         BsonArray? filter = RAGFilterTranslator.TranslateSearchFilter(_options.MandatoryFilter);
+        if (CreateRerankSpec(query) is { } rerank)
+        {
+            return RAGPipelineBuilder.BuildFullTextSearchPipeline(
+                _options.SearchIndexName,
+                _options.SearchTextFieldNames,
+                query,
+                _options.TopK,
+                filter,
+                rerank);
+        }
+
         return RAGPipelineBuilder.BuildFullTextSearchPipeline(
             _options.SearchIndexName,
             _options.SearchTextFieldNames,
@@ -824,6 +958,29 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
         int textCandidateLimit = _options.TextCandidateLimit ?? MongoDBRAGProviderOptions.DefaultNumCandidates(_options.TopK);
         BsonDocument? vectorFilter = RAGFilterTranslator.TranslateVectorFilter(_options.MandatoryFilter);
         BsonArray? searchFilter = RAGFilterTranslator.TranslateSearchFilter(_options.MandatoryFilter);
+        if (CreateRerankSpec(query) is { } rerank)
+        {
+            // Hybrid's per-branch candidate limits (defaulted above with the 10x over-fetch heuristic) already
+            // hand $rankFusion a pool at least rerank.CandidateCount deep, so only the post-fusion limit widens.
+            return RAGPipelineBuilder.BuildHybridRankFusionPipeline(
+                _options.VectorIndexName,
+                _options.VectorFieldName,
+                vector,
+                vectorNumCandidates,
+                vectorCandidateLimit,
+                vectorFilter,
+                _options.SearchIndexName,
+                _options.SearchTextFieldNames,
+                query,
+                textCandidateLimit,
+                searchFilter,
+                _options.VectorWeight,
+                _options.TextWeight,
+                _options.IncludeScoreDetails,
+                _options.TopK,
+                rerank);
+        }
+
         return RAGPipelineBuilder.BuildHybridRankFusionPipeline(
             _options.VectorIndexName,
             _options.VectorFieldName,
@@ -841,6 +998,22 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
             _options.IncludeScoreDetails,
             _options.TopK);
     }
+
+    /// <summary>
+    /// Creates the validated rerank specification shared by every search mode, or <see langword="null"/> when
+    /// reranking is disabled. The rerank query text is the caller's natural-language query unchanged (the same
+    /// text full-text/hybrid search against), and the rerank path is the configured chunk text field -- the same
+    /// content the vector/hybrid pipelines embed or match on.
+    /// </summary>
+    private RAGPipelineBuilder.RerankSpec? CreateRerankSpec(string query) =>
+        _options.EnableReranking
+            ? new RAGPipelineBuilder.RerankSpec(
+                query,
+                [_options.ChunkTextFieldName],
+                _options.EffectiveRerankCandidateCount(),
+                _options.RerankModel ?? MongoDBRAGProviderOptions.DefaultRerankModel,
+                _options.TopK)
+            : null;
 
     private void RequireSupportedMode()
     {
@@ -876,10 +1049,14 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
 
     /// <summary>
     /// Checks the connected server's <c>buildInfo</c> major version against
-    /// <see cref="MinimumHybridServerMajorVersion"/>, the minimum required for the <c>$rankFusion</c> aggregation
-    /// stage that <see cref="MongoDBSearchMode.HybridRrf"/> depends on.
+    /// <paramref name="minimumMajorVersion"/>: the minimum <see cref="MinimumHybridServerMajorVersion"/> for the
+    /// <c>$rankFusion</c> aggregation stage <see cref="MongoDBSearchMode.HybridRrf"/> depends on, or
+    /// <see cref="MinimumRerankServerMajorVersion"/> for the native <c>$rerank</c> stage.
     /// </summary>
-    private async Task RequireServerVersionAsync(CancellationToken cancellationToken)
+    private async Task RequireServerVersionAsync(
+        int minimumMajorVersion,
+        string requirementDescription,
+        CancellationToken cancellationToken)
     {
         BsonDocument buildInfo;
         try
@@ -895,17 +1072,16 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
         catch (MongoException exception)
         {
             throw new MongoDBCapabilityException(
-                "Unable to determine the connected MongoDB server version required by " +
-                $"'{MongoDBSearchMode.HybridRrf}''s $rankFusion stage.",
+                $"Unable to determine the connected MongoDB server version required by {requirementDescription}.",
                 exception);
         }
 
         string version = buildInfo.GetValue("version", "").AsString;
-        if (ParseMajorVersion(version) is not { } major || major < MinimumHybridServerMajorVersion)
+        if (ParseMajorVersion(version) is not { } major || major < minimumMajorVersion)
         {
             throw new MongoDBCapabilityException(
-                $"'{MongoDBSearchMode.HybridRrf}' requires MongoDB {MinimumHybridServerMajorVersion}.0+ ($rankFusion " +
-                $"support); the connected server reports version '{version}'.");
+                $"{requirementDescription} requires MongoDB {minimumMajorVersion}.0+; the connected server " +
+                $"reports version '{version}'.");
         }
     }
 
@@ -983,12 +1159,16 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
         // Strip the internal reserved alias from a copy of the document before it becomes the public RawDocument;
         // MongoDBRAGResult deep-clones its input, so mutating this instance here does not affect the cursor.
         document.Remove(FieldPath.ReservedScoreAlias);
+        // The Hybrid rerank pipeline's transient preservation alias must never leak into RawDocument either.
+        document.Remove(FieldPath.ReservedRetrievalScoreAlias);
         BsonDocument? scoreDetails = null;
         if (document.TryGetValue(FieldPath.ReservedScoreDetailsAlias, out BsonValue? scoreDetailsValue))
         {
             scoreDetails = scoreDetailsValue.AsBsonDocument;
             document.Remove(FieldPath.ReservedScoreDetailsAlias);
         }
+
+        double? rerankScore = MapRerankScore(scoreDetails);
 
         BsonValue idValue = FieldPath.Resolve(document, _options.IdFieldName);
         string id = MapId(idValue);
@@ -1022,7 +1202,41 @@ public sealed class MongoDBRAGProvider : IAsyncDisposable
             sourceUrl,
             metadata,
             document,
-            scoreDetails);
+            scoreDetails,
+            rerankScore);
+    }
+
+    /// <summary>
+    /// Extracts the rerank score the pipeline folded into <see cref="FieldPath.ReservedScoreDetailsAlias"/> when
+    /// reranking is enabled, tolerating the numeric-type duality of <c>$meta</c> scores the same way
+    /// <see cref="MapScore"/> does. Returns <see langword="null"/> when reranking is disabled or the details
+    /// document carries <c>$rankFusion</c>'s raw (non-rerank) <c>scoreDetails</c> instead.
+    /// </summary>
+    private static double? MapRerankScore(BsonDocument? scoreDetails)
+    {
+        if (scoreDetails is null ||
+            !scoreDetails.TryGetValue("rerankScore", out BsonValue? value))
+        {
+            return null;
+        }
+
+        double rerankScore = value.BsonType switch
+        {
+            BsonType.Double => value.AsDouble,
+            BsonType.Int32 => value.AsInt32,
+            BsonType.Int64 => value.AsInt64,
+            BsonType.Decimal128 => (double)value.AsDecimal128,
+            _ => throw new MongoDBMappingException(
+                $"Field '{FieldPath.ReservedScoreDetailsAlias}.rerankScore' must be a numeric value."),
+        };
+
+        if (!double.IsFinite(rerankScore))
+        {
+            throw new MongoDBMappingException(
+                $"Field '{FieldPath.ReservedScoreDetailsAlias}.rerankScore' must be a finite numeric value.");
+        }
+
+        return rerankScore;
     }
 
     /// <summary>

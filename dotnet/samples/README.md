@@ -12,6 +12,22 @@ These projects complement the existing quickstarts under `dotnet/samples`. Each 
 | `MongoDBDocumentLoader` | bounded MongoDB source paging into an ingestion-neutral document | none | none |
 | `IncrementalIngestionQuickstart` | incremental chunk ingestion | scoped chunk writes | deletes sample chunks unless `--keep-data`; always drops its temporary index |
 | `ParentDocumentRAGQuickstart` | parent-document retrieval | scoped parent and child writes | deletes sample chunks unless `--keep-data`; always drops its temporary index |
+| `RAGReranking` | native `$rerank` reranking after hybrid retrieval, side by side with non-reranked results | scoped chunk writes, own ensured indexes | retains its chunks and indexes |
+
+## Native reranking quickstart
+
+Requires MongoDB Atlas on MongoDB 9.0+ with Native Reranking enabled in Project Settings (not available on
+self-managed or Atlas Local deployments); `rerank-3` models additionally need a dedicated M10+ cluster. Set
+`MONGODB_URI`, `MONGODB_DATABASE`, and optionally `MONGODB_RAG_COLLECTION` and `MONGODB_RERANK_MODEL`, then run:
+
+```powershell
+dotnet run --project samples\RAGReranking\RAGReranking.csproj
+```
+
+The sample seeds a small knowledge base, ensures its own Vector Search and Search indexes, then runs the same
+query with and without `EnableReranking` and prints both orderings -- the reranked listing carries the rerank
+score plus the preserved retrieval score. `ValidateRerankCapabilityAsync` fails fast with a clear capability
+error on an unsupported deployment.
 
 ## Memory quickstart
 

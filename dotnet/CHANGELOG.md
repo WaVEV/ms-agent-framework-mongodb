@@ -16,6 +16,18 @@ for full detail.
 
 ## [Unreleased]
 
+### Added
+
+- Native reranking for `MongoDBRAGProvider`: `MongoDBRAGProviderOptions.EnableReranking`,
+  `RerankModel` (default `rerank-2.5`), and `RerankCandidateCount` append MongoDB's native `$rerank` stage
+  (Atlas Native Reranking, GA on MongoDB Atlas with MongoDB 9.0+; requires Native Reranking enabled in Project
+  Settings) after VectorAnn, FullText, and HybridRrf retrieval. `MongoDBRAGResult.RerankScore` surfaces the
+  rerank score, and `ScoreDetails` carries `{ retrievalScore, rerankScore, rerankModel }`.
+  `ValidateRerankCapabilityAsync` fails fast with a clear capability error on unsupported deployments (server
+  older than 9.0, self-managed/Atlas Local, or the feature disabled), as does a recognized server rejection of
+  `$rerank` at retrieval time. VectorEnn is excluded (exact search cannot over-fetch a rerank candidate pool).
+  See the `RAGReranking` sample for a side-by-side quality comparison.
+
 ## [0.1.0-preview.1]
 
 Pre-1.0 preview. This is **not** a first stable release and does not
