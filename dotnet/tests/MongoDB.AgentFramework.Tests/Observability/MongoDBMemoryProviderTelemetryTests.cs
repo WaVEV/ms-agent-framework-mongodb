@@ -84,7 +84,13 @@ public sealed class MongoDBMemoryProviderTelemetryTests
     [Fact]
     public async Task SearchAsync_WithNoMatches_RecordsEmptyOutcome()
     {
-        var state = new MemoryCollectionState { Results = [] };
+        var state = new MemoryCollectionState
+        {
+            Results = [],
+            // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); this
+            // empty-outcome test stubs a ready Vector Search index so the empty outcome is recorded.
+            SearchIndexes = [MemoryIndexFixtures.ValidVectorIndex(indexName: "agent_framework_memory")],
+        };
         using var activities = new ActivityCapture(MongoDBTelemetry.ActivitySourceName);
         using var scope = new TelemetryTestScope();
         MongoDBMemoryProvider provider = CreateProvider(state);

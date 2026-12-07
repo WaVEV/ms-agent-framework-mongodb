@@ -32,6 +32,12 @@ internal sealed class SessionCollectionState
     /// </summary>
     public Exception? DeleteException { get; set; }
 
+    /// <summary>Records each <c>CreateCollectionAsync</c> call, proving a bounded once-per-instance ensure.</summary>
+    public int CreateCollectionCallCount { get; set; }
+
+    /// <summary>When set, <c>CreateCollectionAsync</c> fails with this exception.</summary>
+    public Exception? CreateCollectionException { get; set; }
+
     public T Locked<T>(Func<T> action)
     {
         lock (_gate)
@@ -100,6 +106,10 @@ internal class SessionCollectionProxy : DispatchProxy
                 return BsonDocumentSerializer.Instance;
             case "get_Settings":
                 return new MongoCollectionSettings();
+            case "get_CollectionNamespace":
+                return new CollectionNamespace("test", "sessions");
+            case "get_Database":
+                return SessionFakeDatabaseProxy.Create(State);
             case "get_Indexes":
                 var manager = DispatchProxy.Create<IMongoIndexManager<BsonDocument>, SessionIndexManagerProxy>();
                 ((SessionIndexManagerProxy)(object)manager).State = State;
@@ -404,4 +414,33 @@ internal sealed class SessionDeleteResult(long count) : DeleteResult
     public override bool IsAcknowledged => true;
 
     public override long DeletedCount => count;
+}
+
+/// <summary>
+/// Fakes <see cref="IMongoDatabase.CreateCollectionAsync"/> only, used by the opt-in auto-index/Ensure paths that
+/// provision the backing collection before creating indexes.
+/// </summary>
+internal class SessionFakeDatabaseProxy : DispatchProxy
+{
+    public SessionCollectionState State { get; set; } = null!;
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod!.Name == "CreateCollectionAsync")
+        {
+            State.CreateCollectionCallCount++;
+            return State.CreateCollectionException is not null
+                ? Task.FromException(State.CreateCollectionException)
+                : Task.CompletedTask;
+        }
+
+        throw new NotSupportedException($"Unexpected database call: {targetMethod}");
+    }
+
+    public static IMongoDatabase Create(SessionCollectionState state)
+    {
+        var database = DispatchProxy.Create<IMongoDatabase, SessionFakeDatabaseProxy>();
+        ((SessionFakeDatabaseProxy)(object)database).State = state;
+        return database;
+    }
 }

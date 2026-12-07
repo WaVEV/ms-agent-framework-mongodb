@@ -30,6 +30,12 @@ internal sealed class HistoryCollectionState
 
     public List<BsonDocument> InsertAttempts { get; } = [];
 
+    /// <summary>Records each <c>CreateCollectionAsync</c> call, proving a bounded once-per-instance ensure.</summary>
+    public int CreateCollectionCallCount { get; set; }
+
+    /// <summary>When set, <c>CreateCollectionAsync</c> fails with this exception (for example NamespaceExists).</summary>
+    public Exception? CreateCollectionException { get; set; }
+
     public async Task<T> LockedAsync<T>(Func<T> action)
     {
         await Task.Yield();
@@ -58,6 +64,10 @@ internal class HistoryCollectionProxy : DispatchProxy
                 return BsonDocumentSerializer.Instance;
             case "get_Settings":
                 return new MongoCollectionSettings();
+            case "get_CollectionNamespace":
+                return new CollectionNamespace("test", "history");
+            case "get_Database":
+                return HistoryFakeDatabaseProxy.Create(State);
             case "get_Indexes":
                 var manager = DispatchProxy.Create<
                     IMongoIndexManager<BsonDocument>,
@@ -378,5 +388,35 @@ internal class FakeMongoClientProxy : DispatchProxy
         var client = DispatchProxy.Create<IMongoClient, FakeMongoClientProxy>();
         ((FakeMongoClientProxy)(object)client).State = state;
         return client;
+    }
+}
+
+/// <summary>
+/// Fakes <see cref="IMongoDatabase.CreateCollectionAsync"/> only, used by the opt-in auto-index/Ensure paths that
+/// provision the backing collection before creating indexes. <see cref="HistoryCollectionState.CreateCollectionCallCount"/>
+/// proves whether a bounded once-per-instance ensure avoided a repeated round trip.
+/// </summary>
+internal class HistoryFakeDatabaseProxy : DispatchProxy
+{
+    public HistoryCollectionState State { get; set; } = null!;
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod!.Name == "CreateCollectionAsync")
+        {
+            State.CreateCollectionCallCount++;
+            return State.CreateCollectionException is not null
+                ? Task.FromException(State.CreateCollectionException)
+                : Task.CompletedTask;
+        }
+
+        throw new NotSupportedException($"Unexpected database call: {targetMethod}");
+    }
+
+    public static IMongoDatabase Create(HistoryCollectionState state)
+    {
+        var database = DispatchProxy.Create<IMongoDatabase, HistoryFakeDatabaseProxy>();
+        ((HistoryFakeDatabaseProxy)(object)database).State = state;
+        return database;
     }
 }

@@ -41,6 +41,13 @@ public sealed record MongoDBChatHistoryProviderOptions
     /// <summary>Gets the base-provider filter applied to response messages before storage.</summary>
     public Func<IEnumerable<ChatMessage>, IEnumerable<ChatMessage>>? StoreInputResponseMessageFilter { get; init; }
 
+    /// <summary>
+    /// Gets whether the provider creates its required regular/TTL indexes automatically on first use, for
+    /// development. Defaults to <see langword="false"/>: production deployments should keep index provisioning an
+    /// explicit, separately privileged operation via <see cref="MongoDBChatHistoryProvider.EnsureIndexesAsync"/>.
+    /// </summary>
+    public bool AutoCreateIndexes { get; init; }
+
     /// <summary>Validates configuration without contacting MongoDB.</summary>
     public void Validate()
     {
