@@ -252,7 +252,10 @@ class MongoDBMemoryContextProvider(ContextProvider):
         return query
 
     async def _embed(self, values: Sequence[str]) -> tuple[tuple[float, ...], ...]:
-        assert self.embedding_generator is not None and self.vector_dimensions is not None
+        if self.embedding_generator is None or self.vector_dimensions is None:
+            raise MongoDBConfigurationError(
+                "Manual embedding requires an embedding generator and vector dimensions."
+            )
         try:
             generated = await self.embedding_generator.get_embeddings(values)
             vectors = [embedding.vector for embedding in generated]
