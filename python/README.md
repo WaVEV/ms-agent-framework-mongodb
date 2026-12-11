@@ -104,8 +104,13 @@ memory = MongoDBMemoryContextProvider(
 await memory.ensure_vector_search_index(wait_until_ready=True)
 ```
 
-In a multi-user application, set `user_id` from the authenticated caller.
-An application- or agent-only scope can retrieve memories across users.
+Memory search, metadata listing, and deletion match `application_id`, `agent_id`,
+and `user_id` exactly. Each omitted dimension matches documents where that
+field is absent or `null`. The provider logs a warning when configured without
+`user_id`.
+Supply the authenticated user's ID for private memory in a multi-user app.
+Search spans sessions within the scope unless you pass `session_id`.
+
 Conversation text can contain planted instructions or false policy claims.
 Automatic recall presents it as untrusted quotes with provenance. Keep policy
 in application instructions or a trusted knowledge source, and ask the agent

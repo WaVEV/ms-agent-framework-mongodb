@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -269,7 +270,11 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert results[0].text == "remember blue"
     assert collection.aggregate_pipeline is not None
     stage = collection.aggregate_pipeline[0]["$vectorSearch"]
-    assert stage["filter"] == {"application_id": "app-1", "user_id": "user-1"}
+    assert stage["filter"] == {
+        "application_id": "app-1",
+        "user_id": "user-1",
+        "$and": [{"$or": [{"agent_id": None}, {"agent_id": {"$exists": False}}]}],
+    }
     assert stage["numCandidates"] == 30
     assert "exact" not in stage
 
@@ -278,6 +283,52 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert stage["filter"]["session_id"] == "session-2"
     assert stage["exact"] is True
     assert "numCandidates" not in stage
+
+
+async def test_search_allows_session_when_durable_scope_is_unset_after_construction() -> None:
+    collection = FakeCollection()
+    memory = provider(collection)
+    memory.application_id = memory.agent_id = memory.user_id = None
+
+    with pytest.raises(MongoDBConfigurationError, match="durable authorization scope"):
+        await memory.search("blue")
+    assert collection.aggregate_pipeline is None
+
+    await memory.search("blue", session_id="session-1")
+
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[0]["$vectorSearch"]["filter"] == {
+        "session_id": "session-1",
+        "$and": [
+            {"$or": [{"application_id": None}, {"application_id": {"$exists": False}}]},
+            {"$or": [{"agent_id": None}, {"agent_id": {"$exists": False}}]},
+            {"$or": [{"user_id": None}, {"user_id": {"$exists": False}}]},
+        ],
+    }
+
+
+async def test_omitted_user_warns_and_preserves_sparse_storage_identity(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    collection = FakeCollection()
+    with caplog.at_level(logging.WARNING, logger="agent_framework_mongodb.memory.provider"):
+        memory = provider(collection, user_id=None)
+        provider(FakeCollection())
+
+    assert len(caplog.records) == 1
+    assert "without user_id" in caplog.text
+
+    await memory.store([Message("user", ["app memory"], message_id="message-1")])
+
+    document = collection.inserted[0]
+    assert document["application_id"] == "app-1"
+    assert {"agent_id", "user_id", "session_id"}.isdisjoint(document)
+    original_id_source = '{"message_id":"message-1","scope":{"application_id":"app-1"}}'
+    assert document["_id"] == hashlib.sha256(original_id_source.encode()).hexdigest()
+
+    with pytest.raises(MongoDBConfigurationError, match="user_id is required"):
+        await memory.clear_user()
+    assert collection.deleted_filter is None
 
 
 async def test_store_batches_embeddings_and_uses_stable_message_ids() -> None:
@@ -887,22 +938,23 @@ async def test_scoped_deletion_and_bounded_metadata_pagination() -> None:
     ]
     memory = provider(collection)
 
-    assert await memory.delete_memory("memory-1") == 2
-    assert collection.deleted_filter == {
-        "_id": "memory-1",
+    expected_scope = {
         "application_id": "app-1",
+        "agent_id": None,
         "user_id": "user-1",
     }
+    assert await memory.delete_memory("memory-1") == 2
+    assert collection.deleted_filter == {"_id": "memory-1", **expected_scope}
     await memory.clear_session("session-1")
-    assert collection.deleted_filter is not None
-    assert collection.deleted_filter["session_id"] == "session-1"
+    assert collection.deleted_filter == {**expected_scope, "session_id": "session-1"}
     await memory.clear_user()
-    assert collection.deleted_filter == {"application_id": "app-1", "user_id": "user-1"}
+    assert collection.deleted_filter == expected_scope
 
     page = await memory.list_metadata(page_size=1)
     assert isinstance(page, MemoryMetadataPage)
     assert [item.memory_id for item in page.items] == ["a"]
     assert page.next_cursor == "a"
+    assert collection.find_filter == expected_scope
     assert collection.find_projection is not None
     assert "content" not in collection.find_projection
 
