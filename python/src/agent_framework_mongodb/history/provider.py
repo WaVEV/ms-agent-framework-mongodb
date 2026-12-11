@@ -17,11 +17,13 @@ from agent_framework import AgentSession, HistoryProvider, Message, SessionConte
 from pymongo import ASCENDING, DESCENDING, AsyncMongoClient, ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import (
+    DocumentTooLarge,
     DuplicateKeyError,
     PyMongoError,
 )
 
 from .._shared.client import MongoClientHandle
+from .._shared.document_size import MAX_BSON_DOCUMENT_SIZE, validate_document_size_before_sequence
 from .._shared.error_handling import OperationKind, translate_pymongo_error
 from .._shared.observability import instrument
 from ..errors import (
@@ -90,8 +92,16 @@ class MongoDBHistoryProviderOptions:
     store_context_messages: bool = False
     store_context_from: frozenset[str] | None = None
     store_outputs: bool = True
+    max_document_size_bytes: int = MAX_BSON_DOCUMENT_SIZE
 
     def __post_init__(self) -> None:
+        if (
+            type(self.max_document_size_bytes) is not int
+            or not 0 < self.max_document_size_bytes <= MAX_BSON_DOCUMENT_SIZE
+        ):
+            raise MongoDBConfigurationError(
+                f"max_document_size_bytes must be between 1 and {MAX_BSON_DOCUMENT_SIZE}."
+            )
         for name in ("tenant_id", "application_id", "agent_id", "user_id"):
             object.__setattr__(self, name, _scope_value(getattr(self, name), name))
         object.__setattr__(
@@ -223,8 +233,21 @@ class MongoDBHistoryProvider(HistoryProvider):
         context: SessionContext,
         state: dict[str, Any],
     ) -> None:
-        """Reject duplicate history ownership, then use framework loading conventions."""
+        """Validate incoming messages before loading history or invoking the model."""
         self._reject_service_managed_history(context)
+        if self.store_inputs and context.input_messages:
+            documents = self._prepare_message_documents(
+                self._session_scope(context.session_id), context.input_messages
+            )
+            for document in documents:
+                # Match the stored SHA-256 digest and anonymous UUID string widths.
+                document["_id"] = "0" * 64
+                document["stable_message_id"] = document["message_id"] or "0" * 36
+                validate_document_size_before_sequence(
+                    document,
+                    subject="MongoDB History message",
+                    limit=self.options.max_document_size_bytes,
+                )
         await super().before_run(agent=agent, session=session, context=context, state=state)
 
     async def after_run(
@@ -337,8 +360,33 @@ class MongoDBHistoryProvider(HistoryProvider):
             raise
         except (MongoDBMappingError, MongoDBTimeoutError):
             raise
+        except DocumentTooLarge as exc:
+            raise MongoDBPersistenceError(
+                "MongoDB History rejected a write that exceeds the BSON document size limit."
+            ) from exc
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "persistence") from exc
+
+    def _prepare_message_documents(
+        self, scope: MongoDocument, messages: Sequence[Message]
+    ) -> list[MongoDocument]:
+        now = datetime.now(UTC)
+        documents: list[MongoDocument] = []
+        for message in messages:
+            document: MongoDocument = {
+                "_kind": "message",
+                "schema_version": self.SCHEMA_VERSION,
+                "framework_version": self.FRAMEWORK_SERIALIZATION_VERSION,
+                **scope,
+                "message_id": message.message_id,
+                "role": message.role,
+                "message": _serialize_message(message),
+                "created_at": now,
+            }
+            if self.options.retention is not None:
+                document["expires_at"] = now + self.options.retention
+            documents.append(document)
+        return documents
 
     async def _save_messages(
         self,
@@ -346,8 +394,11 @@ class MongoDBHistoryProvider(HistoryProvider):
         messages: Sequence[Message],
         state: dict[str, Any] | None,
     ) -> None:
+        candidates = self._prepare_message_documents(scope, messages)
         retry_state = state if state is not None else self._direct_retry_state
-        batch_fingerprint = _history_batch_fingerprint(messages, scope)
+        batch_fingerprint = _history_batch_fingerprint(
+            [candidate["message"] for candidate in candidates], scope
+        )
         retry_attempt = _begin_history_retry_attempt(
             retry_state,
             batch_fingerprint,
@@ -359,31 +410,32 @@ class MongoDBHistoryProvider(HistoryProvider):
             ),
         )
         _attempt_id, attempt = retry_attempt
+        token = cast(str, attempt["token"])
+        has_reservation = False
+        size_validated = False
         try:
-            candidates: list[MongoDocument] = []
             existing_by_id: dict[str, MongoDocument] = {}
             retry_ids = cast(dict[str, Any], attempt["ids"])
-            for ordinal, message in enumerate(messages):
-                payload = _serialize_message(message)
+            for ordinal, (message, candidate) in enumerate(zip(messages, candidates, strict=True)):
                 stable_message_id = _stable_message_id(
                     message,
+                    candidate["message"],
                     scope,
                     ordinal,
                     retry_ids,
                 )
                 document_id = _document_id(scope, stable_message_id)
-                candidate: MongoDocument = {
-                    "_id": document_id,
-                    "_kind": "message",
-                    "schema_version": self.SCHEMA_VERSION,
-                    "framework_version": self.FRAMEWORK_SERIALIZATION_VERSION,
-                    **scope,
-                    "stable_message_id": stable_message_id,
-                    "message_id": message.message_id,
-                    "role": message.role,
-                    "message": payload,
-                }
-                candidates.append(candidate)
+                candidate["_id"] = document_id
+                candidate["stable_message_id"] = stable_message_id
+                validate_document_size_before_sequence(
+                    candidate,
+                    subject="MongoDB History message",
+                    limit=self.options.max_document_size_bytes,
+                )
+
+            size_validated = True
+            for candidate in candidates:
+                document_id = cast(str, candidate["_id"])
                 existing = await self.collection.find_one(
                     {"_id": document_id, "_kind": "message", **scope}
                 )
@@ -391,19 +443,15 @@ class MongoDBHistoryProvider(HistoryProvider):
                     _validate_duplicate(existing, candidate)
                     existing_by_id[document_id] = existing
 
-            token = cast(str, attempt["token"])
             if len(existing_by_id) != len(candidates):
                 first_sequence = await self._reserve_sequence(
                     scope,
                     token=token,
                     count=len(candidates),
                 )
-                now = datetime.now(UTC)
+                has_reservation = True
                 for ordinal, candidate in enumerate(candidates):
                     candidate["sequence"] = first_sequence + ordinal
-                    candidate["created_at"] = now
-                    if self.options.retention is not None:
-                        candidate["expires_at"] = now + self.options.retention
                     existing = existing_by_id.get(cast(str, candidate["_id"]))
                     if existing is not None:
                         _validate_duplicate(existing, candidate, include_sequence=True)
@@ -421,13 +469,29 @@ class MongoDBHistoryProvider(HistoryProvider):
                         if existing is None:
                             raise
                         _validate_duplicate(existing, candidate, include_sequence=True)
+        except DocumentTooLarge:
+            _finish_history_retry_attempt(
+                retry_state,
+                batch_fingerprint,
+                retry_attempt,
+                self._active_retry_attempts,
+                retryable=False,
+            )
+            if has_reservation:
+                try:
+                    await self.collection.delete_one(
+                        {"_id": _reservation_id(scope, token), "_kind": "reservation", **scope}
+                    )
+                except PyMongoError:
+                    _LOGGER.warning("Could not remove the MongoDB History sequence reservation.")
+            raise
         except (asyncio.CancelledError, Exception):
             _finish_history_retry_attempt(
                 retry_state,
                 batch_fingerprint,
                 retry_attempt,
                 self._active_retry_attempts,
-                succeeded=False,
+                retryable=size_validated,
             )
             raise
         _finish_history_retry_attempt(
@@ -435,7 +499,7 @@ class MongoDBHistoryProvider(HistoryProvider):
             batch_fingerprint,
             retry_attempt,
             self._active_retry_attempts,
-            succeeded=True,
+            retryable=False,
         )
 
     async def _reserve_sequence(
@@ -775,6 +839,7 @@ def _message_from_document(document: Mapping[str, Any]) -> Message:
 
 def _stable_message_id(
     message: Message,
+    payload: MongoDocument,
     scope: Mapping[str, Any],
     ordinal: int,
     retry_ids: dict[str, Any],
@@ -785,7 +850,7 @@ def _stable_message_id(
         {
             "ordinal": ordinal,
             "scope": dict(scope),
-            "message": _serialize_message(message),
+            "message": payload,
         }
     )
     existing = retry_ids.get(key)
@@ -794,16 +859,9 @@ def _stable_message_id(
     return message_id
 
 
-def _history_batch_fingerprint(
-    messages: Sequence[Message],
-    scope: Mapping[str, Any],
-) -> str:
-    return _canonical_hash(
-        {
-            "scope": dict(scope),
-            "messages": [_serialize_message(message) for message in messages],
-        }
-    )
+def _history_batch_fingerprint(payloads: list[MongoDocument], scope: MongoDocument) -> str:
+    """Identify a retry batch by its scope and ordered serialized messages."""
+    return _canonical_hash({"scope": scope, "messages": payloads})
 
 
 def _begin_history_retry_attempt(
@@ -910,7 +968,7 @@ def _finish_history_retry_attempt(
     retry_attempt: tuple[str, dict[str, Any]],
     active_attempts: set[str],
     *,
-    succeeded: bool,
+    retryable: bool,
 ) -> None:
     attempt_id, attempt = retry_attempt
     active_attempts.discard(attempt_id)
@@ -929,7 +987,7 @@ def _finish_history_retry_attempt(
     failed = cast(list[Any], batch.get("failed"))
     in_flight = cast(dict[str, Any], batch.get("in_flight"))
     in_flight.pop(attempt_id, None)
-    if not succeeded:
+    if retryable:
         failed.append(attempt)
     if not failed and not in_flight:
         batches.pop(batch_fingerprint, None)
