@@ -289,6 +289,42 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert "numCandidates" not in stage
 
 
+@pytest.mark.parametrize("model", [42, b"voyage-4"])
+def test_automated_memory_rejects_non_string_models(model: object) -> None:
+    with pytest.raises(
+        MongoDBConfigurationError, match="automated_embedding_model must be a string"
+    ):
+        MongoDBMemoryContextProvider(automated_embedding_model=cast(str, model), user_id="user-1")
+
+
+async def test_automated_memory_stores_transformed_text_and_queries_with_scope() -> None:
+    collection = FakeCollection()
+    memory = MongoDBMemoryContextProvider(
+        automated_embedding_model="voyage-4",
+        application_id="app-1",
+        user_id="user-1",
+        memory_transform=lambda _: "transformed text",
+        collection=cast(Any, collection),
+    )
+
+    assert await memory.store([Message("user", ["original text"])], session_id="session-1") == 1
+    document = collection.inserted[0]
+    assert document["content"] == "transformed text"
+    assert "content_embedding" not in document
+
+    collection.aggregate_documents = collection.inserted
+    results = await memory.search("search text", session_id="session-1", exact=True)
+    assert [message.text for message in results] == ["transformed text"]
+    assert collection.aggregate_pipeline is not None
+    stage = collection.aggregate_pipeline[0]["$vectorSearch"]
+    assert stage["path"] == "content"
+    assert stage["query"] == {"text": "search text"}
+    assert stage["exact"] is True
+    assert "queryVector" not in stage
+    assert stage["filter"]["session_id"] == "session-1"
+    assert stage["filter"]["user_id"] == "user-1"
+
+
 async def test_search_allows_session_when_durable_scope_is_unset_after_construction() -> None:
     collection = FakeCollection()
     memory = provider(collection)

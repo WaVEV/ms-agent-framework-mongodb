@@ -267,6 +267,8 @@ class MongoDBRAGProviderOptions:
     text_weight: float = 1.0
     include_score_details: bool = False
     parent: MongoDBRAGParentOptions | None = None
+    automated_embedding_model: str | None = None
+    automated_embedding_field: str | None = None
 
     def __post_init__(self) -> None:
         mode = _mode(self.mode)
@@ -320,7 +322,34 @@ class MongoDBRAGProviderOptions:
         )
         if not vector_mode and self.vector_dimensions is not None:
             raise MongoDBConfigurationError("vector_dimensions is forbidden in full_text mode.")
-        if vector_mode:
+        if self.automated_embedding_model is not None:
+            if not vector_mode:
+                raise MongoDBConfigurationError(
+                    "automated_embedding_model is forbidden in full_text mode."
+                )
+            if self.vector_dimensions is not None:
+                raise MongoDBConfigurationError(
+                    "automated_embedding_model cannot be used with vector_dimensions."
+                )
+            if not isinstance(cast(object, self.automated_embedding_model), str):
+                raise MongoDBConfigurationError("automated_embedding_model must be a string.")
+            model = self.automated_embedding_model.strip()
+            if not model:
+                raise MongoDBConfigurationError("automated_embedding_model must not be empty.")
+            object.__setattr__(self, "automated_embedding_model", model)
+            if self.automated_embedding_field is not None:
+                object.__setattr__(
+                    self,
+                    "automated_embedding_field",
+                    validate_field_path(
+                        self.automated_embedding_field, option_name="automated_embedding_field"
+                    ),
+                )
+        elif self.automated_embedding_field is not None:
+            raise MongoDBConfigurationError(
+                "automated_embedding_field requires automated_embedding_model."
+            )
+        elif vector_mode:
             if self.vector_dimensions is None:
                 raise MongoDBConfigurationError(
                     "vector_dimensions is required for vector and hybrid modes."

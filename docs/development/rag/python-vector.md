@@ -19,9 +19,10 @@ search. Construction validates immutable mappings, bounds, mode options, and
 ownership but performs no I/O. `search()` rejects empty queries, resolves
 per-call options without replacing the application filter, completely translates
 the effective filter, validates all effective filter paths against the named
-index before embedding, requests exactly one query embedding,
-validates count/dimensions/finite values, runs an aggregation, and maps
-`MongoDBRAGResult`.
+index before retrieval, builds the query input for the configured
+[embedding mode](../../spec/features/index-management.md#vector-search-embedding-modes),
+runs an aggregation, and maps `MongoDBRAGResult`. Application-generated mode requests exactly one query embedding
+and validates its count, dimensions, and finite values.
 
 ANN emits `numCandidates`; ENN emits `exact: true`. The two options never coexist.
 `$vectorSearch` is first, and the complete typed filter is nested in its
@@ -61,7 +62,7 @@ reapplied to hydrated parents, including same-collection parents.
 
 `VectorIndexManager` in `_shared/indexes.py` is the internal lifecycle mechanic.
 `validate_vector_search_index()` is read-only and compares index type, vector
-path, dimensions, similarity, required filter paths, status, and queryability.
+path, dimensions or automated model and modality, similarity, required filter paths, status, and queryability.
 `ensure_vector_search_index()` is the only create/update facade and optionally
 polls with a monotonic deadline. Search and framework hooks never call ensure.
 Missing, building/non-queryable, ready, and failed states are distinct. A
@@ -113,8 +114,8 @@ driver cause, are cached for 300 seconds by default. Operational failures never
 poison the cache.
 `capability_cache_ttl` changes the bound, and
 `validate_capabilities(refresh=True)` explicitly refreshes it. The explain probe
-uses a generated finite vector of the configured dimensions; it does not invoke
-the embedding generator, retrieve documents, or include query/filter values.
+uses a generated finite vector of the configured dimensions in application-generated mode and fixed probe text in
+Automated Embedding mode. It uses neither the caller's embedding generator nor the caller's query or filter values.
 
 ## Effective-filter validation
 
