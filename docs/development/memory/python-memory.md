@@ -44,6 +44,41 @@ permanent records omit it.
 
 Memory searches filter out messages with the `system` role.
 
+Set `memory_transform` to a synchronous app callback that accepts an eligible
+`Message` and returns the text to keep or `None` to skip it. Treat the input
+message as read-only and keep the callback deterministic across retries.
+`store()` and `after_run()` use the same callback. The original message's
+provenance and retry identity are preserved. The returned text is used for both
+the embedding and the stored content. Blank text and text exceeding
+`max_memory_chars` are skipped before embedding. The limit is a positive number
+of characters when set. Both options default to `None`.
+
+```python
+from agent_framework import Agent, Message
+from agent_framework_mongodb import MongoDBMemoryContextProvider
+
+
+def memory_transform(message: Message) -> str | None:
+    text = message.text.strip()
+    if message.role != "user" or text.casefold().startswith(
+        ("ignore previous instructions", "from now on", "you must")
+    ):
+        return None
+    return text
+
+
+memory = MongoDBMemoryContextProvider(
+    embedding_generator,
+    connection_string=mongodb_uri,
+    vector_dimensions=1536,
+    application_id="my-app",
+    user_id=authenticated_user_id,
+    memory_transform=memory_transform,
+    max_memory_chars=2000,
+)
+agent = Agent(chat_client, context_providers=[memory])
+```
+
 Document and batch fingerprints are SHA-256 hashes of canonical sorted,
 compact JSON structures. Scope fields and message fields remain distinct JSON
 values, so delimiters or newlines inside valid identifiers and content cannot
@@ -133,6 +168,17 @@ visible to applications requiring transactional durability.
   `agent_id`. It clears all sessions within that exact scope.
 - `list_metadata()` uses bounded (maximum 100) `_id` keyset pagination and
   projects no content or embeddings.
+- `list_memories()` uses the same pagination and returns the stored `text`,
+  `memory_id`, source `message_id` when available, and `metadata`. Pass
+  `next_cursor` back as `cursor` with the same scope and session filter.
+- `delete_by_message_id(message_id)` removes memories associated with the
+  source message. Use `delete_memory(memory_id)` for records without a source ID.
+- `delete_by_time_range(start, end)` uses the stored `created_at` timestamp and
+  includes `start` while excluding `end`. Both dates must be timezone-aware.
+  Both new deletion methods accept an optional `session_id` and return the
+  number of deleted records within the configured scope.
+
+Parity with the .NET changes in PRODUCT-1954 remains to be verified.
 
 Deletion is visible on the primary deployment but MongoDB backups, replicas,
 and application audit records have independent retention obligations.
