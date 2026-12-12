@@ -58,6 +58,8 @@ from .filters import (
     OrFilter,
 )
 from .options import (
+    RERANK_SCORE_ALIAS,
+    MongoDBRAGParentOptions,
     MongoDBRAGProviderOptions,
     MongoDBRAGSearchOptions,
     MongoDBSearchMode,
@@ -104,6 +106,7 @@ class MongoDBRAGProvider:
             "capability_cache_ttl",
         )
         self._capability_cache: tuple[float, CapabilityResult, BaseException | None] | None = None
+        self._rerank_version_cache: tuple[float, str | None] | None = None
         if retrieval_timeout is not None and (
             isinstance(retrieval_timeout, bool) or retrieval_timeout <= 0
         ):
@@ -224,12 +227,17 @@ class MongoDBRAGProvider:
                 "configure an embedding generator and MongoDB collection."
             )
         effective = self.options.normalize_search_options(options)
+        top_k = self.options.top_k if effective.top_k is None else effective.top_k
+        retrieval_limit = self.options.effective_rerank_candidates(top_k, effective.num_candidates)
+        retrieval_limit = top_k if retrieval_limit is None else retrieval_limit
         retrieval_filter = _with_parent_child_filter(effective.filter, self.options)
         compiled_filter = (
             compile_filter(retrieval_filter, self.options.mode)
             if retrieval_filter is not None
             else None
         )
+        if self.options.mode in (MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT):
+            await self._validate_rerank_version(refresh=False)
         if self.options.mode is MongoDBSearchMode.HYBRID_RRF:
             vector_filter: MongoDocument | None = None
             search_filter: list[MongoDocument] | None = None
@@ -302,18 +310,11 @@ class MongoDBRAGProvider:
                 },
                 {"$replaceWith": {"$mergeObjects": ["$_ragDocument", {"_ragScore": "$_ragScore"}]}},
                 {"$sort": {"_ragScore": -1, self.options.id_field: 1}},
-                {"$limit": effective.top_k},
+                {"$limit": retrieval_limit},
             ]
-            try:
-                cursor = await self.collection.aggregate(hybrid_pipeline)
-                documents = await cursor.to_list(length=effective.top_k)
-            except asyncio.CancelledError:
-                raise
-            except PyMongoError as exc:
-                raise _translate_mongo_error(exc) from exc
-            if self.options.parent is not None:
-                return await self._hydrate_parents(documents)
-            return [self._map_result(document) for document in documents]
+            return await self._retrieve(
+                self.collection, hybrid_pipeline, query, top_k, retrieval_limit
+            )
         if self.options.mode is MongoDBSearchMode.FULL_TEXT:
             await self._validate_effective_search_index(retrieval_filter)
             compound: MongoDocument = {
@@ -334,19 +335,12 @@ class MongoDBRAGProvider:
             }
             search_pipeline: list[MongoDocument] = [
                 {"$search": search_stage},
-                {"$limit": effective.top_k},
+                {"$limit": retrieval_limit},
                 {"$set": {"_ragScore": {"$meta": "searchScore"}}},
             ]
-            try:
-                cursor = await self.collection.aggregate(search_pipeline)
-                documents = await cursor.to_list(length=effective.top_k)
-            except asyncio.CancelledError:
-                raise
-            except PyMongoError as exc:
-                raise _translate_mongo_error(exc) from exc
-            if self.options.parent is not None:
-                return await self._hydrate_parents(documents)
-            return [self._map_result(document) for document in documents]
+            return await self._retrieve(
+                self.collection, search_pipeline, query, top_k, retrieval_limit
+            )
 
         await self._validate_effective_vector_search_index(retrieval_filter)
         if self.options.mode is MongoDBSearchMode.VECTOR_ENN:
@@ -355,7 +349,7 @@ class MongoDBRAGProvider:
             "index": self.options.vector_index_name,
             "path": self._vector_search_path,
             **await self._vector_query(query),
-            "limit": effective.top_k,
+            "limit": retrieval_limit,
         }
         if self.options.mode is MongoDBSearchMode.VECTOR_ENN:
             vector_stage["exact"] = True
@@ -367,21 +361,69 @@ class MongoDBRAGProvider:
             {"$vectorSearch": vector_stage},
             {"$set": {"_ragScore": {"$meta": "vectorSearchScore"}}},
         ]
+        return await self._retrieve(self.collection, pipeline, query, top_k, retrieval_limit)
+
+    async def _retrieve(
+        self,
+        collection: AsyncCollection[MongoDocument],
+        pipeline: list[MongoDocument],
+        query: str,
+        top_k: int,
+        retrieval_limit: int,
+    ) -> list[MongoDBRAGResult]:
+        model = self.options.rerank_model
+        if model is not None:
+            pipeline.extend(self._rerank_stages(query, model, top_k, retrieval_limit))
         try:
-            cursor = await self.collection.aggregate(pipeline)
-            documents = await cursor.to_list(length=effective.top_k)
+            cursor = await collection.aggregate(pipeline)
+            documents = await cursor.to_list(length=top_k)
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_mongo_error(exc) from exc
-        if self.options.parent is not None:
-            return await self._hydrate_parents(documents)
+            translated = _translate_mongo_error(exc)
+            if (
+                model is not None
+                and isinstance(translated, MongoDBCapabilityError)
+                and isinstance(exc, OperationFailure)
+                and exc.code == 40324
+                and str(exc).startswith("Unrecognized pipeline stage name: '$rerank'")
+            ):
+                translated = MongoDBCapabilityError(
+                    "MongoDB rejected the $rerank stage. Verify that the deployment "
+                    "runs MongoDB Atlas 9.0 or later and that Native Reranking is enabled "
+                    "in Project Settings."
+                )
+            raise translated from exc
+        parent = self.options.parent
+        if parent is not None:
+            return await self._hydrate_parents(collection, parent, documents)
         return [self._map_result(document) for document in documents]
 
+    def _rerank_stages(
+        self, query: str, model: str, top_k: int, retrieval_limit: int
+    ) -> list[MongoDocument]:
+        return [
+            {
+                "$rerank": {
+                    "query": {"text": query},
+                    "path": list(self.options.text_fields),
+                    "numDocsToRerank": retrieval_limit,
+                    "model": model,
+                }
+            },
+            {"$limit": top_k},
+            {"$set": {RERANK_SCORE_ALIAS: {"$meta": "score"}}},
+        ]
+
     async def validate_capabilities(self, *, refresh: bool = False) -> CapabilityResult:
-        """Validate mode capabilities with public deployment commands."""
+        """Validate the retrieval mode and the minimum server version for reranking.
+
+        Verify Native Reranking enablement separately in the Atlas project settings.
+        """
+        if self.options.mode in (MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT):
+            await self._validate_rerank_version(refresh=refresh)
+
         if self.options.mode is MongoDBSearchMode.FULL_TEXT:
-            del refresh
             await self.validate_search_index()
             return CapabilityResult(name="full_text", supported=True)
         if self.options.mode is MongoDBSearchMode.HYBRID_RRF:
@@ -399,12 +441,11 @@ class MongoDBRAGProvider:
         detected: dict[str, str] = {"driver": pymongo_version}
         try:
             build_info = await database.command("buildInfo")
+            server_version = _server_version(build_info)
+            self._require_rerank_version(server_version)
+            if server_version is not None:
+                detected["server"] = server_version
             hello = await database.command("hello")
-            if isinstance(build_info, Mapping):
-                build_info_mapping = cast(Mapping[str, object], build_info)
-                server_version = build_info_mapping.get("version")
-                if isinstance(server_version, str):
-                    detected["server"] = server_version
             if isinstance(hello, Mapping):
                 hello_mapping = cast(Mapping[str, object], hello)
                 topology = hello_mapping.get("msg")
@@ -479,6 +520,36 @@ class MongoDBRAGProvider:
         self._capability_cache = (now + self.capability_cache_ttl, result, None)
         return result
 
+    async def _validate_rerank_version(self, *, refresh: bool) -> None:
+        if self.options.rerank_model is None:
+            return
+        if self.collection is None:
+            raise MongoDBCapabilityError("MongoDB collection is not configured.")
+        now = time.monotonic()
+        cached = self._rerank_version_cache
+        if not refresh and cached is not None and cached[0] > now:
+            self._require_rerank_version(cached[1])
+            return
+
+        try:
+            build_info = await cast(Any, self.collection).database.command("buildInfo")
+        except PyMongoError as exc:
+            raise _translate_mongo_error(exc) from exc
+        server_version = _server_version(build_info)
+        self._rerank_version_cache = (now + self.capability_cache_ttl, server_version)
+        self._require_rerank_version(server_version)
+
+    def _require_rerank_version(self, server_version: str | None) -> None:
+        if self.options.rerank_model is not None and (
+            server_version is None or _server_major_version(server_version) < 9
+        ):
+            self._capability_cache = None
+            raise MongoDBCapabilityError(
+                "MongoDB native $rerank requires MongoDB Atlas 9.0 or later "
+                "with Native Reranking enabled in Project Settings. "
+                f"Detected server version: {server_version or 'unknown'}."
+            )
+
     async def _validate_hybrid_capability(self, *, refresh: bool) -> CapabilityResult:
         if self.collection is None:
             raise MongoDBCapabilityError("MongoDB collection is not configured.")
@@ -524,11 +595,11 @@ class MongoDBRAGProvider:
         ]
         try:
             build_info = await database.command("buildInfo")
+            server_version = _server_version(build_info)
+            self._require_rerank_version(server_version)
+            if server_version is not None:
+                detected["server"] = server_version
             hello = await database.command("hello")
-            if isinstance(build_info, Mapping):
-                version = cast(Mapping[str, object], build_info).get("version")
-                if isinstance(version, str):
-                    detected["server"] = version
             if isinstance(hello, Mapping):
                 message = cast(Mapping[str, object], hello).get("msg")
                 detected["deployment"] = (
@@ -536,7 +607,6 @@ class MongoDBRAGProvider:
                     if isinstance(message, str)
                     else "hello.response-received"
                 )
-            server_version = detected.get("server")
             if server_version is not None and _server_major_version(server_version) < 8:
                 result = CapabilityResult(
                     name="hybrid_rrf",
@@ -600,11 +670,12 @@ class MongoDBRAGProvider:
 
     async def _hydrate_parents(
         self,
+        collection: AsyncCollection[MongoDocument],
+        parent: MongoDBRAGParentOptions,
         children: Sequence[Mapping[str, Any]],
     ) -> list[MongoDBRAGResult]:
-        parent = self.options.parent
-        assert parent is not None
         scores: dict[object, float] = {}
+        rerank_scores: dict[object, float] = {}
         parent_ids: list[object] = []
         for child in children:
             parent_id = _path(child, parent.parent_id_field)
@@ -616,7 +687,10 @@ class MongoDBRAGProvider:
                     continue
                 parent_ids.append(parent_id)
                 scores[parent_id] = float(score)
-            else:
+                rerank_score = self._read_rerank_score(child)
+                if rerank_score is not None:
+                    rerank_scores[parent_id] = rerank_score
+            elif self.options.rerank_model is None:
                 scores[parent_id] = max(scores[parent_id], float(score))
         if not parent_ids:
             return []
@@ -631,11 +705,11 @@ class MongoDBRAGProvider:
                 ]
             }
         pipeline: list[MongoDocument] = [{"$match": match}]
-        target = self.collection
+        target = collection
         if parent.collection_name is not None:
-            target = cast(Any, self.collection).database[parent.collection_name]
+            target = collection.database[parent.collection_name]
         try:
-            cursor = await cast(Any, target).aggregate(pipeline)
+            cursor = await target.aggregate(pipeline)
             documents = await cursor.to_list(length=len(parent_ids))
         except asyncio.CancelledError:
             raise
@@ -643,9 +717,9 @@ class MongoDBRAGProvider:
             raise _translate_mongo_error(exc) from exc
 
         hydrated: list[tuple[float, int, Mapping[str, Any], object, str]] = []
-        for document in documents:
-            identifier = _path(document, parent.parent_document_id_field)
-            text = _path(document, parent.parent_text_field)
+        for parent_document in documents:
+            identifier = _path(parent_document, parent.parent_document_id_field)
+            text = _path(parent_document, parent.parent_text_field)
             if identifier not in scores:
                 continue
             if not isinstance(text, str) or not text.strip():
@@ -654,12 +728,12 @@ class MongoDBRAGProvider:
                 (
                     scores[identifier],
                     relevance_order[identifier],
-                    document,
+                    parent_document,
                     identifier,
                     text,
                 )
             )
-        hydrated.sort(key=lambda item: (-item[0], item[1]))
+        hydrated.sort(key=lambda item: (-rerank_scores.get(item[3], item[0]), item[1]))
 
         remaining_characters = parent.max_context_tokens * 4
         results: list[MongoDBRAGResult] = []
@@ -669,28 +743,9 @@ class MongoDBRAGProvider:
                 break
             bounded_text = text[:maximum]
             remaining_characters -= len(bounded_text)
-            metadata = {
-                path: value
-                for path in self.options.metadata_fields
-                if (value := _path(document, path)) is not None
-            }
             results.append(
-                MongoDBRAGResult(
-                    id=identifier,
-                    text=bounded_text,
-                    score=score,
-                    metadata=metadata,
-                    raw_document=document,
-                    source_name=(
-                        _optional_text(_path(document, self.options.source_name_field))
-                        if self.options.source_name_field
-                        else None
-                    ),
-                    source_url=(
-                        _optional_text(_path(document, self.options.source_url_field))
-                        if self.options.source_url_field
-                        else None
-                    ),
+                self._build_result(
+                    document, identifier, bounded_text, score, rerank_scores.get(identifier)
                 )
             )
         return results
@@ -706,6 +761,29 @@ class MongoDBRAGProvider:
             raise MongoDBMappingError("MongoDB RAG result is missing configured chunk text.")
         if isinstance(score, bool) or not isinstance(score, (int, float)):
             raise MongoDBMappingError("MongoDB RAG result is missing a numeric retrieval score.")
+        return self._build_result(
+            document,
+            identifier,
+            "\n\n".join(text_parts),
+            float(score),
+            self._read_rerank_score(document),
+        )
+
+    def _build_result(
+        self,
+        document: Mapping[str, Any],
+        identifier: object,
+        text: str,
+        retrieval_score: float,
+        rerank_score: float | None,
+    ) -> MongoDBRAGResult:
+        score_details = None
+        if rerank_score is not None:
+            score_details = {
+                "retrieval_score": retrieval_score,
+                "rerank_score": rerank_score,
+                "rerank_model": self.options.rerank_model,
+            }
         metadata = {
             path: value
             for path in self.options.metadata_fields
@@ -723,13 +801,23 @@ class MongoDBRAGProvider:
         )
         return MongoDBRAGResult(
             id=identifier,
-            text="\n\n".join(text_parts),
-            score=float(score),
+            text=text,
+            score=rerank_score if rerank_score is not None else retrieval_score,
             metadata=metadata,
             raw_document=document,
             source_name=source_name,
             source_url=source_url,
+            rerank_score=rerank_score,
+            score_details=score_details,
         )
+
+    def _read_rerank_score(self, document: Mapping[str, Any]) -> float | None:
+        if self.options.rerank_model is None:
+            return None
+        score = document.get(RERANK_SCORE_ALIAS)
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            raise MongoDBMappingError("MongoDB RAG result is missing a numeric rerank score.")
+        return float(score)
 
     async def list_vector_search_indexes(self) -> tuple[MongoDBIndexResult, ...]:
         """List Vector Search indexes without mutation."""
@@ -1259,6 +1347,14 @@ def _is_recognized_unsupported_rank_fusion(error: OperationFailure) -> bool:
             error.code in {2, 9, 72} or code_name in {"BadValue", "FailedToParse", "InvalidOptions"}
         )
     )
+
+
+def _server_version(build_info: object) -> str | None:
+    if isinstance(build_info, Mapping):
+        version = cast(Mapping[str, object], build_info).get("version")
+        if isinstance(version, str):
+            return version
+    return None
 
 
 def _server_major_version(version: str) -> int:

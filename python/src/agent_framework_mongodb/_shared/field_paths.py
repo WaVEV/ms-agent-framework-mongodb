@@ -24,9 +24,9 @@ def validate_field_path(path: str, *, option_name: str = "field path") -> str:
         raise MongoDBConfigurationError(f"{option_name} must not contain '$' field segments.")
     if any(segment.isdecimal() or segment == "$[]" for segment in segments):
         raise MongoDBConfigurationError(f"{option_name} must not use positional array syntax.")
-    if any(segment in _RESERVED_ALIASES for segment in segments):
+    for segment in _RESERVED_ALIASES.intersection(segments):
         raise MongoDBConfigurationError(
-            f"{option_name} must not collide with reserved alias '_ragScore'."
+            f"{option_name} must not collide with reserved alias {segment!r}."
         )
 
     return path
