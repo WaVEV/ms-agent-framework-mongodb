@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -57,6 +58,112 @@ def test_ann_options_normalize_sequences_and_defaults() -> None:
     assert options.metadata_fields == ("metadata.kind",)
     assert options.top_k == 5
     assert options.num_candidates == 50
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.HYBRID_RRF])
+@pytest.mark.parametrize(
+    ("num_candidates", "top_k", "expected_pool"),
+    [(10, 3, 10), (3, 3, 3), (None, 3, 20), (30, 25, 25)],
+)
+def test_default_rerank_pool_respects_candidate_budget(
+    mode: MongoDBSearchMode,
+    num_candidates: int | None,
+    top_k: int,
+    expected_pool: int,
+) -> None:
+    options = ann_options(
+        mode=mode,
+        search_index_name="knowledge_search" if mode is MongoDBSearchMode.HYBRID_RRF else None,
+        top_k=top_k,
+        num_candidates=num_candidates,
+        rerank_model="rerank-2.5",
+    )
+
+    assert (
+        options.effective_rerank_candidates(options.top_k, options.num_candidates) == expected_pool
+    )
+
+
+def test_replace_preserves_implicit_and_explicit_rerank_limits() -> None:
+    options = ann_options(rerank_model="rerank-2.5")
+    tenant_filter = EqualFilter("tenant_id", "tenant-a")
+    search = MongoDBRAGSearchOptions(num_candidates=10)
+
+    implicit = replace(options, filter=tenant_filter)
+    effective = implicit.normalize_search_options(search)
+    assert implicit.rerank_candidates is None
+    assert implicit.effective_rerank_candidates(implicit.top_k, effective.num_candidates) == 10
+
+    explicit = replace(options, rerank_candidates=20)
+    with pytest.raises(MongoDBConfigurationError, match="at least rerank_candidates"):
+        replace(explicit, filter=tenant_filter).normalize_search_options(search)
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.VECTOR_ENN])
+def test_implicit_rerank_pool_grows_with_per_call_top_k(mode: MongoDBSearchMode) -> None:
+    vector = mode is MongoDBSearchMode.VECTOR_ENN
+    options = MongoDBRAGProviderOptions(
+        mode=mode,
+        vector_index_name="knowledge_vector" if vector else None,
+        vector_dimensions=3 if vector else None,
+        search_index_name=None if vector else "knowledge_search",
+        top_k=5,
+        rerank_model="rerank-2.5",
+    )
+
+    effective = options.normalize_search_options(MongoDBRAGSearchOptions(top_k=25))
+
+    assert effective.top_k == 25
+    assert options.effective_rerank_candidates(effective.top_k, effective.num_candidates) == 25
+    assert options.effective_rerank_candidates(options.top_k, options.num_candidates) == 20
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.HYBRID_RRF])
+def test_explicit_rerank_pool_cannot_exceed_candidate_budget(mode: MongoDBSearchMode) -> None:
+    with pytest.raises(MongoDBConfigurationError, match="num_candidates must be at least rerank"):
+        ann_options(
+            mode=mode,
+            search_index_name="knowledge_search" if mode is MongoDBSearchMode.HYBRID_RRF else None,
+            top_k=3,
+            num_candidates=10,
+            rerank_model="rerank-2.5",
+            rerank_candidates=11,
+        )
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("id_field", "_ragRerankScore"),
+        ("text_fields", ("_ragRerankScore.value",)),
+        ("metadata_fields", ("_ragRerankScore.value",)),
+        ("source_name_field", "_ragRerankScore.name"),
+        ("source_url_field", "_ragRerankScore.url"),
+    ],
+)
+def test_rerank_reserves_the_root_alias_in_direct_result_paths(
+    option: str, value: str | tuple[str, ...]
+) -> None:
+    assert getattr(ann_options(**{option: value}), option) == value
+    with pytest.raises(MongoDBConfigurationError, match=rf"{option}.*_ragRerankScore"):
+        ann_options(rerank_model="rerank-2.5", **{option: value})
+
+
+def test_rerank_allows_the_alias_in_input_and_hydrated_parent_paths() -> None:
+    options = ann_options(
+        rerank_model="rerank-2.5",
+        vector_field="_ragRerankScore.vector",
+        filter=EqualFilter("_ragRerankScore.kind", "article"),
+        metadata_fields=("_ragRerankScore.value",),
+        parent=MongoDBRAGParentOptions(parent_text_field="_ragRerankScore.text"),
+    )
+    assert options.metadata_fields == ("_ragRerankScore.value",)
+
+    with pytest.raises(MongoDBConfigurationError, match="parent_id_field.*_ragRerankScore"):
+        ann_options(
+            rerank_model="rerank-2.5",
+            parent=MongoDBRAGParentOptions(parent_id_field="_ragRerankScore.parent_id"),
+        )
 
 
 @pytest.mark.parametrize("option_name", ["text_fields", "metadata_fields"])

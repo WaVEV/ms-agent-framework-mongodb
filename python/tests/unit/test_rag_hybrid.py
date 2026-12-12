@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Sequence
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -178,6 +179,303 @@ def document_keys(value: object) -> set[str]:
             result.update(document_keys(child))
         return result
     return set()
+
+
+@pytest.mark.parametrize("mode", list(MongoDBSearchMode))
+@pytest.mark.parametrize("entry_point", ["validate_capabilities", "search"])
+async def test_rejects_reranking_on_mongodb_8(
+    mode: MongoDBSearchMode,
+    entry_point: str,
+) -> None:
+    collection = FakeCollection()
+    vector = mode is not MongoDBSearchMode.FULL_TEXT
+    full_text = mode in (MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.HYBRID_RRF)
+    embeddings = FakeEmbeddingGenerator() if vector else None
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector" if vector else None,
+            vector_dimensions=3 if vector else None,
+            search_index_name="knowledge_search" if full_text else None,
+            rerank_model="rerank-2.5",
+        ),
+        embedding_generator=embeddings,
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(MongoDBCapabilityError, match=r"\$rerank requires MongoDB Atlas 9\.0"):
+        if entry_point == "search":
+            await provider.search("question")
+        else:
+            await provider.validate_capabilities()
+
+    assert collection.database.command_calls == ["buildInfo"]
+    assert collection.pipelines == []
+    assert embeddings is None or embeddings.calls == []
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT])
+async def test_validation_and_search_share_rerank_version_cache(mode: MongoDBSearchMode) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    vector = mode is MongoDBSearchMode.VECTOR_ANN
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector" if vector else None,
+            vector_dimensions=3 if vector else None,
+            search_index_name=None if vector else "knowledge_search",
+            rerank_model="rerank-2.5",
+        ),
+        embedding_generator=FakeEmbeddingGenerator() if vector else None,
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    assert (await provider.validate_capabilities()).supported
+    assert (await provider.validate_capabilities()).supported
+    assert collection.database.command_calls == ["buildInfo"]
+
+    await provider.search("first question")
+    await provider.search("second question")
+    assert collection.database.command_calls == ["buildInfo"]
+    assert len(collection.pipelines) == 2
+
+    collection.database.server_version = "8.0.0"
+    with pytest.raises(MongoDBCapabilityError, match=r"Detected server version: 8\.0\.0"):
+        await provider.validate_capabilities(refresh=True)
+    with pytest.raises(MongoDBCapabilityError, match=r"Detected server version: 8\.0\.0"):
+        await provider.search("third question")
+    assert collection.database.command_calls == ["buildInfo", "buildInfo"]
+    assert len(collection.pipelines) == 2
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ENN, MongoDBSearchMode.HYBRID_RRF])
+async def test_failed_rerank_refresh_invalidates_cached_capability(mode: MongoDBSearchMode) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    collection.search_indexes[0]["latestDefinition"]["fields"][0] = {
+        "type": "autoEmbed",
+        "path": "content",
+        "modality": "text",
+        "model": "voyage-4",
+    }
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector",
+            search_index_name="knowledge_search" if mode is MongoDBSearchMode.HYBRID_RRF else None,
+            automated_embedding_model="voyage-4",
+            rerank_model="rerank-2.5",
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    assert (await provider.validate_capabilities()).supported
+    collection.database.server_version = "8.0.0"
+    with pytest.raises(MongoDBCapabilityError, match=r"Detected server version: 8\.0\.0"):
+        await provider.validate_capabilities(refresh=True)
+    with pytest.raises(MongoDBCapabilityError, match=r"Detected server version: 8\.0\.0"):
+        await provider.search("question")
+    assert collection.pipelines == []
+
+
+@pytest.mark.parametrize(
+    ("stage", "code", "expected_error", "expected_message"),
+    [
+        (
+            "$rerank",
+            40324,
+            MongoDBCapabilityError,
+            "The required MongoDB RAG capability is unavailable",
+        ),
+        (
+            "$rankFusion",
+            40324,
+            MongoDBCapabilityError,
+            "The required MongoDB RAG capability is unavailable",
+        ),
+        ("$rerank", None, MongoDBRetrievalError, "MongoDB RAG retrieval failed"),
+    ],
+)
+async def test_native_reranking_uses_structured_error_translation(
+    stage: str,
+    code: int | None,
+    expected_error: type[MongoDBCapabilityError] | type[MongoDBRetrievalError],
+    expected_message: str,
+) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    failure = OperationFailure(f"Unrecognized pipeline stage name: '{stage}'", code=code)
+    collection.aggregate_error = failure
+    provider = MongoDBRAGProvider(
+        hybrid_options(rerank_model="rerank-2.5"),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+    with pytest.raises(expected_error, match=expected_message) as captured:
+        await provider.search("question")
+    assert captured.value.__cause__ is failure
+    if expected_error is MongoDBRetrievalError:
+        collection.aggregate_error = None
+        await provider.search("retry")
+        assert len(collection.pipelines) == 2
+
+
+@pytest.mark.parametrize("mode", list(MongoDBSearchMode))
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_reranked_pipeline_rejection_expires_or_can_be_refreshed(
+    mode: MongoDBSearchMode, refresh: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(
+        "agent_framework_mongodb.rag.provider.time", SimpleNamespace(monotonic=lambda: now)
+    )
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    vector = mode is not MongoDBSearchMode.FULL_TEXT
+    full_text = mode in (MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.HYBRID_RRF)
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector" if vector else None,
+            vector_dimensions=3 if vector else None,
+            search_index_name="knowledge_search" if full_text else None,
+            rerank_model="rerank-2.5",
+        ),
+        embedding_generator=FakeEmbeddingGenerator() if vector else None,
+        collection=collection,  # type: ignore[arg-type]
+        capability_cache_ttl=10,
+    )
+    assert (await provider.validate_capabilities()).supported
+    failure = OperationFailure("Unrecognized pipeline stage name: '$rerank'", code=40324)
+    collection.aggregate_error = failure
+    with pytest.raises(MongoDBCapabilityError):
+        await provider.search("first")
+
+    collection.aggregate_error = None
+    now += 9
+    with pytest.raises(MongoDBCapabilityError) as validation:
+        await provider.validate_capabilities()
+    assert validation.value.__cause__ is failure
+    with pytest.raises(MongoDBCapabilityError) as search:
+        await provider.search("cached")
+    assert search.value.__cause__ is failure
+    assert len(collection.pipelines) == 1
+
+    if not refresh:
+        now += 1
+    assert (await provider.validate_capabilities(refresh=refresh)).supported
+    await provider.search("retry")
+    assert len(collection.pipelines) == 2
+
+
+async def test_full_text_rerank_pipeline_preserves_search_score_and_limits_results() -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.FULL_TEXT,
+            search_index_name="knowledge_search",
+            filter=EqualFilter("tenant_id", "tenant-a"),
+            rerank_model="rerank-2.5",
+            rerank_candidates=30,
+            top_k=3,
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("question")
+
+    assert collection.pipeline == [
+        {
+            "$search": {
+                "index": "knowledge_search",
+                "compound": {
+                    "must": [{"text": {"query": "question", "path": ["content"]}}],
+                    "filter": [{"equals": {"path": "tenant_id", "value": "tenant-a"}}],
+                },
+            }
+        },
+        {"$limit": 30},
+        {"$set": {"_ragScore": {"$meta": "searchScore"}}},
+        {
+            "$rerank": {
+                "query": {"text": "question"},
+                "path": ["content"],
+                "numDocsToRerank": 30,
+                "model": "rerank-2.5",
+            }
+        },
+        {"$limit": 3},
+        {"$set": {"_ragRerankScore": {"$meta": "score"}}},
+    ]
+
+
+async def test_enn_retrieves_rerank_candidates_before_applying_top_k() -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.VECTOR_ENN,
+            vector_index_name="knowledge_vector",
+            vector_dimensions=3,
+            rerank_model="rerank-2.5",
+            rerank_candidates=12,
+            top_k=3,
+        ),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("question")
+
+    pipeline = collection.pipelines[0]
+    vector = pipeline[0]["$vectorSearch"]
+    assert vector["exact"] is True
+    assert "numCandidates" not in vector
+    assert vector["limit"] == 12
+    assert pipeline[-3]["$rerank"]["numDocsToRerank"] == 12
+    assert pipeline[-2] == {"$limit": 3}
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.HYBRID_RRF])
+async def test_implicit_rerank_pool_uses_per_call_candidate_budget(mode: MongoDBSearchMode) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    hybrid = mode is MongoDBSearchMode.HYBRID_RRF
+    provider = MongoDBRAGProvider(
+        hybrid_options(
+            mode=mode,
+            search_index_name="knowledge_search" if hybrid else None,
+            top_k=5,
+            rerank_model="rerank-2.5",
+        ),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("smaller budget", options=MongoDBRAGSearchOptions(num_candidates=10))
+    await provider.search("default budget")
+
+    for pipeline, expected_pool in zip(collection.pipelines, (10, 20), strict=True):
+        assert pipeline[-3]["$rerank"]["numDocsToRerank"] == expected_pool
+        assert pipeline[-2] == {"$limit": 5}
+        if hybrid:
+            assert pipeline[-4] == {"$limit": expected_pool}
+        else:
+            assert pipeline[0]["$vectorSearch"]["limit"] == expected_pool
+
+
+def test_rerank_candidate_validation_uses_effective_search_limits() -> None:
+    with pytest.raises(MongoDBConfigurationError, match="requires rerank_model"):
+        hybrid_options(rerank_candidates=10)
+    with pytest.raises(MongoDBConfigurationError, match="through 1000"):
+        hybrid_options(rerank_model="rerank-2.5", rerank_candidates=1001)
+    options = hybrid_options(rerank_model="rerank-2.5", rerank_candidates=10)
+    with pytest.raises(MongoDBConfigurationError, match="at least top_k"):
+        options.normalize_search_options(MongoDBRAGSearchOptions(top_k=11))
+    with pytest.raises(MongoDBConfigurationError, match="at least rerank_candidates"):
+        options.normalize_search_options(MongoDBRAGSearchOptions(num_candidates=9))
 
 
 async def test_automated_hybrid_uses_query_text_in_search_and_capability_probe() -> None:
@@ -492,6 +790,45 @@ async def test_hybrid_rejects_and_caches_a_confirmed_pre_8_server_before_embeddi
     assert embeddings.calls == []
 
 
+@pytest.mark.parametrize("hydrate", [False, True])
+async def test_reranked_results_and_citations_use_final_scores(hydrate: bool) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    children = [
+        {"_id": "a", "content": "A", "parent_id": "p1", "_ragScore": 0.01, "_ragRerankScore": 0.9},
+        {"_id": "b", "content": "B", "parent_id": "p2", "_ragScore": 0.03, "_ragRerankScore": 0.0},
+    ]
+    if hydrate:
+        children.append({"_id": "c", "parent_id": "p1", "_ragScore": 0.04, "_ragRerankScore": 0.0})
+        parents = [{"_id": "p2", "content": "B"}, {"_id": "p1", "content": "A"}]
+        collection.aggregate_responses = [children, parents]
+    else:
+        collection.documents = children
+    provider = MongoDBRAGProvider(
+        hybrid_options(
+            rerank_model="rerank-2.5",
+            parent=MongoDBRAGParentOptions() if hydrate else None,
+        ),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    results = await provider.search("question")
+
+    assert [result.id for result in results] == (["p1", "p2"] if hydrate else ["a", "b"])
+    for result, retrieval, rerank in zip(results, (0.01, 0.03), (0.9, 0.0), strict=True):
+        assert result.score == result.rerank_score == rerank
+        assert result.score_details == {
+            "retrieval_score": retrieval,
+            "rerank_score": rerank,
+            "rerank_model": "rerank-2.5",
+        }
+        properties = result.to_citation().get("additional_properties")
+        assert properties is not None
+        assert properties["score"] == properties["rerank_score"] == rerank
+        assert properties["score_details"] == result.score_details
+
+
 async def test_hybrid_rechecks_supported_capability_and_preserves_raw_fused_score() -> None:
     collection = FakeCollection()
     document = {
@@ -517,6 +854,8 @@ async def test_hybrid_rechecks_supported_capability_and_preserves_raw_fused_scor
     ]
     assert len(explain_calls) == 2
     assert first[0].score == second[0].score == 0.024
+    assert first[0].rerank_score is None
+    assert first[0].score_details is None
     assert first[0].raw_document is document
 
 

@@ -80,6 +80,7 @@ def test_sample_environment_template_is_complete_and_safe() -> None:
         ("on_demand_retrieval_tool.py", [], "MONGODB_RAG_SEARCH_INDEX"),
         ("rag_full_text_quickstart.py", [], "MONGODB_RAG_SEARCH_INDEX"),
         ("rag_hybrid_quickstart.py", [], "MONGODB_RAG_VECTOR_INDEX"),
+        ("rag_reranking_quickstart.py", ["Question", "--answer-model", "demo"], "MONGODB_URI"),
         ("rag_parent_document.py", [], "MONGODB_RAG_VECTOR_INDEX"),
         ("rag_vector_quickstart.py", [], "MONGODB_RAG_VECTOR_INDEX"),
         ("session_persistence.py", [], "MONGODB_SESSION_ID"),

@@ -45,6 +45,7 @@ python -m pytest -m "integration_memory or integration_history or integration_ra
 | `rag_vector_quickstart.py` | vector ANN RAG | explicit index ensure only | no document cleanup |
 | `rag_full_text_quickstart.py` | full-text RAG | explicit index ensure only | no document cleanup |
 | `rag_hybrid_quickstart.py` | native hybrid RRF | explicit index ensures only | no document cleanup |
+| `rag_reranking_quickstart.py` | compare answers with Atlas Native Reranking | read-only retrieval | no document cleanup |
 | `rag_parent_document.py` | bounded parent hydration | read-only retrieval | no document cleanup |
 | `on_demand_retrieval_tool.py` | query-text-only framework tool | read-only retrieval | no document cleanup |
 | `workflow_retrieval.py` | deterministic workflow retrieval step | read-only retrieval | no document cleanup |
@@ -187,6 +188,24 @@ python samples\rag_hybrid_quickstart.py
 Expected output contains fused score, source/id, and text. The sample explicitly
 ensures both indexes and validates native capability; it never falls back to
 application-side fusion and performs no document writes or cleanup.
+
+## Atlas Native Reranking
+
+Enable Native Reranking in an Atlas project with a MongoDB 9.0 or later cluster.
+Use the same environment and pre-indexed knowledge base as the full-text sample.
+Set `OPENAI_API_KEY` in your environment for the answer model. Only use data you
+can send to the answer model. Run these commands from `python/`.
+
+```bash
+python -m pip install openai
+python samples/rag_reranking_quickstart.py "How does this system isolate tenants?" --answer-model YOUR_MODEL
+```
+
+The program asks the same question twice with the same instructions and answer
+model. The first run uses Search's top three passages. The second reranks up to
+30 Search candidates with `rerank-2.5` and uses the top three. Compare the
+retrieval and reranking scores, passage IDs, and cited answers to see whether
+reranking brings better evidence into the prompt.
 
 ## Explicit index provisioning
 

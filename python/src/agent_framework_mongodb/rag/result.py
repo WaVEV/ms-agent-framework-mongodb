@@ -21,9 +21,9 @@ def _text(value: object, name: str, *, optional: bool = False) -> str | None:
     return value
 
 
-def _score(value: object) -> float:
+def _score(value: object, name: str = "score") -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
-        raise MongoDBConfigurationError("result score must be a finite number.")
+        raise MongoDBConfigurationError(f"result {name} must be a finite number.")
     return float(value)
 
 
@@ -44,12 +44,19 @@ class MongoDBRAGResult:
     raw_document: Mapping[str, object]
     source_name: str | None = None
     source_url: str | None = None
+    rerank_score: float | None = None
+    score_details: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if self.id is None or (isinstance(self.id, str) and not self.id.strip()):
             raise MongoDBConfigurationError("result id must not be empty.")
         object.__setattr__(self, "text", _text(self.text, "text"))
         object.__setattr__(self, "score", _score(self.score))
+        if self.rerank_score is not None:
+            object.__setattr__(self, "rerank_score", _score(self.rerank_score, "rerank_score"))
+        if self.score_details is not None:
+            details = _mapping(self.score_details, "score_details")
+            object.__setattr__(self, "score_details", MappingProxyType(dict(details)))
         metadata = _mapping(self.metadata, "metadata")
         object.__setattr__(self, "metadata", MappingProxyType(dict(metadata)))
         object.__setattr__(self, "raw_document", _mapping(self.raw_document, "raw_document"))
@@ -66,14 +73,19 @@ class MongoDBRAGResult:
 
     def to_citation(self) -> Annotation:
         """Map source attribution to the public Agent Framework citation shape."""
+        properties: dict[str, object] = {
+            "document_id": self.id,
+            "score": self.score,
+            "metadata": dict(self.metadata),
+        }
+        if self.rerank_score is not None:
+            properties["rerank_score"] = self.rerank_score
+        if self.score_details is not None:
+            properties["score_details"] = dict(self.score_details)
         citation: Annotation = {
             "type": "citation",
             "snippet": self.text,
-            "additional_properties": {
-                "document_id": self.id,
-                "score": self.score,
-                "metadata": dict(self.metadata),
-            },
+            "additional_properties": properties,
             "raw_representation": self,
         }
         if self.source_name:
