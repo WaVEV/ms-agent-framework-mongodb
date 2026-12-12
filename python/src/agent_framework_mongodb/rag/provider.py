@@ -381,18 +381,14 @@ class MongoDBRAGProvider:
             raise
         except PyMongoError as exc:
             translated = _translate_mongo_error(exc)
-            if (
-                model is not None
-                and isinstance(translated, MongoDBCapabilityError)
-                and isinstance(exc, OperationFailure)
-                and exc.code == 40324
-                and str(exc).startswith("Unrecognized pipeline stage name: '$rerank'")
-            ):
-                translated = MongoDBCapabilityError(
-                    "MongoDB rejected the $rerank stage. Verify that the deployment "
-                    "runs MongoDB Atlas 9.0 or later and that Native Reranking is enabled "
-                    "in Project Settings."
+            if model is not None and isinstance(translated, MongoDBCapabilityError):
+                # The deployment rejected the pipeline, but the failing stage may be unknown.
+                result = CapabilityResult(
+                    name="reranked_pipeline",
+                    supported=False,
+                    remediation="Check deployment support for the configured retrieval stages.",
                 )
+                self._capability_cache = (time.monotonic() + self.capability_cache_ttl, result, exc)
             raise translated from exc
         parent = self.options.parent
         if parent is not None:
@@ -422,6 +418,8 @@ class MongoDBRAGProvider:
         """
         if self.options.mode in (MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT):
             await self._validate_rerank_version(refresh=refresh)
+        else:
+            self._check_pipeline_rejection(refresh=refresh)
 
         if self.options.mode is MongoDBSearchMode.FULL_TEXT:
             await self.validate_search_index()
@@ -520,9 +518,22 @@ class MongoDBRAGProvider:
         self._capability_cache = (now + self.capability_cache_ttl, result, None)
         return result
 
+    def _check_pipeline_rejection(self, *, refresh: bool) -> None:
+        cached = self._capability_cache
+        if cached is None or cached[1].name != "reranked_pipeline":
+            return
+        expires, result, cause = cached
+        if refresh or expires <= time.monotonic():
+            self._capability_cache = None
+            return
+        raise MongoDBCapabilityError(
+            f"MongoDB rejected the configured RAG pipeline. {result.remediation}"
+        ) from cause
+
     async def _validate_rerank_version(self, *, refresh: bool) -> None:
         if self.options.rerank_model is None:
             return
+        self._check_pipeline_rejection(refresh=refresh)
         if self.collection is None:
             raise MongoDBCapabilityError("MongoDB collection is not configured.")
         now = time.monotonic()
@@ -705,9 +716,8 @@ class MongoDBRAGProvider:
                 ]
             }
         pipeline: list[MongoDocument] = [{"$match": match}]
-        target = collection
-        if parent.collection_name is not None:
-            target = collection.database[parent.collection_name]
+        name = parent.collection_name
+        target = collection.database[name] if name is not None else collection
         try:
             cursor = await target.aggregate(pipeline)
             documents = await cursor.to_list(length=len(parent_ids))
@@ -733,7 +743,10 @@ class MongoDBRAGProvider:
                     text,
                 )
             )
-        hydrated.sort(key=lambda item: (-rerank_scores.get(item[3], item[0]), item[1]))
+        if self.options.rerank_model is not None:
+            hydrated.sort(key=lambda item: (-rerank_scores[item[3]], item[1]))
+        else:
+            hydrated.sort(key=lambda item: (-item[0], item[1]))
 
         remaining_characters = parent.max_context_tokens * 4
         results: list[MongoDBRAGResult] = []

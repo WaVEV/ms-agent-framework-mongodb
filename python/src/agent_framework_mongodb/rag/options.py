@@ -15,6 +15,7 @@ from ..errors import MongoDBConfigurationError
 from .filters import AndFilter, EqualFilter, FilterScalar, MongoDBFilter
 
 RERANK_SCORE_ALIAS = "_ragRerankScore"
+_DEFAULT_RERANK_CANDIDATES = 20
 
 _BUILTIN_SEARCH_ANALYZERS = frozenset(
     {
@@ -430,7 +431,7 @@ class MongoDBRAGProviderOptions:
         """Resolve the rerank candidate count for normalized search limits."""
         if self.rerank_model is None or self.rerank_candidates is not None:
             return self.rerank_candidates
-        candidates = max(20, self.top_k, top_k)
+        candidates = max(_DEFAULT_RERANK_CANDIDATES, self.top_k, top_k)
         return candidates if num_candidates is None else min(candidates, num_candidates)
 
     def normalize_search_options(

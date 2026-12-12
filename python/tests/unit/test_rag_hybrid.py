@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Sequence
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -281,7 +282,12 @@ async def test_failed_rerank_refresh_invalidates_cached_capability(mode: MongoDB
 @pytest.mark.parametrize(
     ("stage", "code", "expected_error", "expected_message"),
     [
-        ("$rerank", 40324, MongoDBCapabilityError, r"\$rerank.*Atlas 9\.0.*Project Settings"),
+        (
+            "$rerank",
+            40324,
+            MongoDBCapabilityError,
+            "The required MongoDB RAG capability is unavailable",
+        ),
         (
             "$rankFusion",
             40324,
@@ -309,6 +315,100 @@ async def test_native_reranking_uses_structured_error_translation(
     with pytest.raises(expected_error, match=expected_message) as captured:
         await provider.search("question")
     assert captured.value.__cause__ is failure
+    if expected_error is MongoDBRetrievalError:
+        collection.aggregate_error = None
+        await provider.search("retry")
+        assert len(collection.pipelines) == 2
+
+
+@pytest.mark.parametrize("mode", list(MongoDBSearchMode))
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_reranked_pipeline_rejection_expires_or_can_be_refreshed(
+    mode: MongoDBSearchMode, refresh: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(
+        "agent_framework_mongodb.rag.provider.time", SimpleNamespace(monotonic=lambda: now)
+    )
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    vector = mode is not MongoDBSearchMode.FULL_TEXT
+    full_text = mode in (MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.HYBRID_RRF)
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            vector_index_name="knowledge_vector" if vector else None,
+            vector_dimensions=3 if vector else None,
+            search_index_name="knowledge_search" if full_text else None,
+            rerank_model="rerank-2.5",
+        ),
+        embedding_generator=FakeEmbeddingGenerator() if vector else None,
+        collection=collection,  # type: ignore[arg-type]
+        capability_cache_ttl=10,
+    )
+    assert (await provider.validate_capabilities()).supported
+    failure = OperationFailure("Unrecognized pipeline stage name: '$rerank'", code=40324)
+    collection.aggregate_error = failure
+    with pytest.raises(MongoDBCapabilityError):
+        await provider.search("first")
+
+    collection.aggregate_error = None
+    now += 9
+    with pytest.raises(MongoDBCapabilityError) as validation:
+        await provider.validate_capabilities()
+    assert validation.value.__cause__ is failure
+    with pytest.raises(MongoDBCapabilityError) as search:
+        await provider.search("cached")
+    assert search.value.__cause__ is failure
+    assert len(collection.pipelines) == 1
+
+    if not refresh:
+        now += 1
+    assert (await provider.validate_capabilities(refresh=refresh)).supported
+    await provider.search("retry")
+    assert len(collection.pipelines) == 2
+
+
+async def test_full_text_rerank_pipeline_preserves_search_score_and_limits_results() -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.FULL_TEXT,
+            search_index_name="knowledge_search",
+            filter=EqualFilter("tenant_id", "tenant-a"),
+            rerank_model="rerank-2.5",
+            rerank_candidates=30,
+            top_k=3,
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("question")
+
+    assert collection.pipeline == [
+        {
+            "$search": {
+                "index": "knowledge_search",
+                "compound": {
+                    "must": [{"text": {"query": "question", "path": ["content"]}}],
+                    "filter": [{"equals": {"path": "tenant_id", "value": "tenant-a"}}],
+                },
+            }
+        },
+        {"$limit": 30},
+        {"$set": {"_ragScore": {"$meta": "searchScore"}}},
+        {
+            "$rerank": {
+                "query": {"text": "question"},
+                "path": ["content"],
+                "numDocsToRerank": 30,
+                "model": "rerank-2.5",
+            }
+        },
+        {"$limit": 3},
+        {"$set": {"_ragRerankScore": {"$meta": "score"}}},
+    ]
 
 
 async def test_enn_retrieves_rerank_candidates_before_applying_top_k() -> None:
