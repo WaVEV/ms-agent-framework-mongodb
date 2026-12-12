@@ -435,6 +435,41 @@ enabled. Explicit index ensure needs provisioner privileges. Normal retrieval
 needs index inspection, read/aggregate, and Search query privileges and performs
 no writes.
 
+## Atlas Native Reranking
+
+Set `rerank_model` on `MongoDBRAGProviderOptions` to enable native reranking in
+any search mode, including hybrid RRF. Set `rerank_candidates` to control how
+many retrieved chunks Voyage evaluates. If omitted, `rerank_candidates` stays
+`None` and each search uses the largest of 20, the provider's `top_k`, and the
+per-call `top_k`, capped at `num_candidates` in ANN and hybrid RRF. The
+effective `top_k` limits the final results.
+
+```python
+options = MongoDBRAGProviderOptions(
+    mode=MongoDBSearchMode.FULL_TEXT,
+    search_index_name="knowledge_search",
+    rerank_model="rerank-2.5",
+    rerank_candidates=30,
+    top_k=5,
+)
+```
+
+Keep `top_k <= rerank_candidates <= 1000`. In ANN and hybrid RRF, set
+`num_candidates` at least as high as `rerank_candidates`. Results and citation
+annotations use the final ranking score as `score`. With reranking enabled,
+`score` equals `rerank_score` and `score_details` contains `retrieval_score`,
+`rerank_score`, and `rerank_model`. Hydrated parents inherit both scores from
+their highest-ranked child.
+
+`$rerank` reads the configured `text_fields` directly. Configure fields that
+contain text in every candidate document. Atlas rejects a rerank query when a
+candidate is missing one of those fields.
+
+Use MongoDB Atlas 9.0 or later with Native Reranking enabled in Project Settings.
+The `rerank-3` and `rerank-3-lite` models require a dedicated M10 or higher cluster.
+See the [MongoDB requirements](https://www.mongodb.com/docs/vector-search/query/aggregation-stages/rerank/#requirements)
+and the [answer comparison sample](samples/README.md#atlas-native-reranking).
+
 ## Sample-only incremental ingestion
 
 Runtime RAG is read-only. The separately run
