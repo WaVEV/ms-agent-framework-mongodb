@@ -859,9 +859,18 @@ async def test_hybrid_rechecks_supported_capability_and_preserves_raw_fused_scor
     assert first[0].raw_document is document
 
 
-async def test_hybrid_does_not_cache_an_inconclusive_capability_failure() -> None:
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (OperationFailure("unknown probe failure", code=8), MongoDBRetrievalError),
+        (OperationFailure("$rankFusion not supported", code=9), MongoDBConfigurationError),
+    ],
+)
+async def test_hybrid_does_not_cache_an_inconclusive_capability_failure(
+    failure: OperationFailure, expected: type[Exception]
+) -> None:
     collection = FakeCollection()
-    collection.database.explain_error = OperationFailure("unknown probe failure", code=8)
+    collection.database.explain_error = failure
     collection.documents = [{"_id": "doc-1", "content": "Recovered result", "_ragScore": 0.02}]
     provider = MongoDBRAGProvider(
         hybrid_options(),
@@ -869,7 +878,7 @@ async def test_hybrid_does_not_cache_an_inconclusive_capability_failure() -> Non
         collection=collection,  # type: ignore[arg-type]
     )
 
-    with pytest.raises(MongoDBRetrievalError):
+    with pytest.raises(expected):
         await provider.search("first")
     collection.database.explain_error = None
     results = await provider.search("second")

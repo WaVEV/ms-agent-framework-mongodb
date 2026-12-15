@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
+from unittest.mock import patch
 
+import pytest
 from agent_framework import Message
 
 from agent_framework_mongodb import AndFilter, EqualFilter, InFilter, MongoDBRAGResult
@@ -28,6 +31,9 @@ class StubRAGProvider:
 
 class StubMemoryProvider:
     def __init__(self) -> None:
+        self.session_id = ""
+        self.messages: list[Message] = []
+        self.responses: list[list[Message]] = []
         self.cleared_sessions: list[str] = []
         self.events: list[str] = []
 
@@ -43,13 +49,17 @@ class StubMemoryProvider:
 
     async def store(self, messages: list[Message], *, session_id: str) -> None:
         assert messages
-        assert session_id == "quickstart-session"
+        assert session_id
+        self.session_id = session_id
+        self.messages = messages
         self.events.append("store")
 
-    async def search(self, query: str, *, exact: bool) -> list[object]:
+    async def search(self, query: str, *, session_id: str, exact: bool) -> list[Message]:
+        assert session_id == self.session_id
         assert query == "preferred database"
         assert exact
-        return []
+        self.events.append("search")
+        return self.responses.pop(0) if self.responses else self.messages
 
     async def clear_session(self, session_id: str) -> None:
         self.cleared_sessions.append(session_id)
@@ -60,8 +70,34 @@ async def test_memory_quickstart_keep_preserves_the_sample_session() -> None:
 
     await run_memory_quickstart(cast(Any, provider), keep=True)
 
-    assert provider.events == ["store", "ensure"]
+    assert provider.events == ["ensure", "store", "search"]
     assert provider.cleared_sessions == []
+
+
+async def test_memory_quickstart_waits_for_the_stored_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    provider = StubMemoryProvider()
+    provider.responses = [[], [Message("user", ["unrelated"], message_id="other")]]
+
+    with patch("samples.memory_quickstart.asyncio.sleep") as sleep:
+        await run_memory_quickstart(cast(Any, provider))
+
+    assert sleep.await_count == 2
+    sleep.assert_awaited_with(1)
+    assert capsys.readouterr().out.strip() == "MongoDB is my preferred database."
+    assert provider.cleared_sessions == [provider.session_id]
+
+
+async def test_memory_quickstart_cleans_up_after_visibility_timeout() -> None:
+    provider = StubMemoryProvider()
+    provider.responses = [[]]
+
+    with patch("samples.memory_quickstart.asyncio.timeout", return_value=asyncio.timeout(0)):
+        with pytest.raises(TimeoutError, match="not searchable within 30 seconds"):
+            await run_memory_quickstart(cast(Any, provider))
+
+    assert provider.cleared_sessions == [provider.session_id]
 
 
 async def test_on_demand_tool_exposes_only_query_text() -> None:

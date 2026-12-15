@@ -132,12 +132,74 @@ matching dimensions, with the connector for your model installed in your app.
 
 ## Index provisioning
 
+For development, set `auto_create_indexes=True` on `MongoDBMemoryContextProvider`
+or on the options for History, Session Store, Checkpoints, or RAG. The first
+data operation creates the collection and any missing indexes. Concurrent
+calls share setup. Once setup succeeds, that instance skips it on later calls.
+A failed or cancelled setup can be retried on the next call. Timeouts and
+transient failures follow the policy of the operation that triggered setup.
+Memory and RAG can skip retrieval for that turn. Memory skips persistence
+unless `persistence_fail_fast=True`. Direct calls surface the error.
+Automatic setup rejects incompatible definitions without replacing them.
+
+The first call waits for MongoDB to accept Search index creation. The build
+continues in MongoDB while Memory can store messages. If Memory or single-index
+RAG returns no documents during a build, the provider warns once per instance.
+Hybrid RAG requires both indexes to be queryable and raises
+`MongoDBIndexNotReadyError` immediately if either is still building.
+Use explicit provisioning with `wait_until_ready=True` to wait before querying.
+
+Memory provisions its Vector Search index. Its optional administrative and
+retention indexes remain separate through `ensure_regular_indexes()` and
+`validate_regular_indexes()`.
+
+RAG automatic setup includes the provider filters, parent-child discriminator,
+and filter fields from the first search. Later searches validate their own
+fields against the index. If different requests need different fields, provision
+an index covering all of them before serving traffic.
+
+For up to 10 seconds after MongoDB accepts an automatic RAG index creation,
+a search can use the submitted definition for validation while the index
+is absent from the listing. The first visible definition takes precedence.
+Explicit validation always checks MongoDB directly.
+
+The default for `auto_create_indexes` is `False`. In production, give a separate
+provisioning identity
+permission to create collections and manage indexes. Explicit create and
+ensure methods also work on a new database. Use the following calls in
+separate deployment and runtime steps, omitting providers the app doesn't use.
+
+```python
+from agent_framework_mongodb import MongoDBIndexSetup
+
+# Deployment step. Explicit ensure can update existing Search definitions.
+await MongoDBIndexSetup.ensure_all(
+    history=history, sessions=store, checkpoints=checkpoints,
+    memory=memory, rag=rag, wait_for_search_indexes=True,
+)
+
+# Application startup. Validation is read-only even with automatic setup enabled.
+await MongoDBIndexSetup.validate_all(
+    history=history, sessions=store, checkpoints=checkpoints, memory=memory, rag=rag,
+)
+```
+
+Validation raises on the first missing, incompatible, failed, or unready
+index. Index errors report the operation, MongoDB error code when available,
+and recognized error names. The original driver exception in `__cause__` can
+contain commands, filters, or duplicate key values. Avoid exposing chained
+tracebacks to users. Memory checks the index when a search returns no
+documents, so the runtime identity needs permission to list Search indexes.
+A missing index raises `MongoDBIndexMissingError` by default. If an index
+disappears after automatic Memory setup, the provider warns once per instance.
+RAG validates required indexes before querying.
+
 Run `samples\index_provisioning.py` under a dedicated provisioner identity to
 explicitly create/update and wait for RAG Vector Search and Search indexes. Set
 `MONGODB_URI`, `MONGODB_DATABASE`, `MONGODB_RAG_COLLECTION`,
 `MONGODB_RAG_VECTOR_INDEX`, `MONGODB_RAG_SEARCH_INDEX`, and the positive
 `MONGODB_RAG_VECTOR_DIMENSIONS`, then pass `--apply` to acknowledge the explicit
-index mutation. Runtime providers never call these mutating operations implicitly.
+index mutation.
 
 ## Memory quickstart
 
@@ -174,9 +236,9 @@ their original roles.
 Run `samples\memory_quickstart.py` after setting `MONGODB_URI`,
 `MONGODB_DATABASE`, and `MONGODB_MEMORY_COLLECTION`. Replace its deterministic
 demonstration generator with a production embedding generator whose dimensions
-match the configured index. Runtime operations never provision indexes
-implicitly. Pass `--keep` to retain its scoped fixture messages; without that
-flag the sample deletes only its own session. Collection cleanup remains an
+match the configured index. The sample explicitly waits for the index before
+storing the message. Pass `--keep` to retain its scoped fixture messages. By
+default the sample deletes only its own session. Collection cleanup remains an
 administrator decision.
 
 ## Chat History quickstart
@@ -336,9 +398,9 @@ operators, and pipelines are not accepted as filter input. The package exports
 `MongoDBSearchMode`. Vector ANN/ENN, full-text Search, and native hybrid RRF are implemented.
 ENN verifies exact-search planning through public MongoDB commands before
 embedding and caches the observed capability for a bounded interval; it does
-not infer support from an unverified server-version threshold. Only recognized
-unsupported syntax/capability responses are cached; operational failures
-propagate and are retried by the next capability evaluation.
+not infer support from an unverified server-version threshold. Only recognized capability
+error codes trigger a negative cache entry. Configuration and operational errors
+propagate, and the next capability evaluation retries the probe.
 
 Membership values and field-path collections must be explicit lists or tuples;
 scalar strings and bytes are rejected rather than split into characters.

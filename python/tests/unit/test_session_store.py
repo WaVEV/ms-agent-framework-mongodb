@@ -4,7 +4,7 @@ import asyncio
 import copy
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from agent_framework import AgentSession, SessionStore, register_state_type
@@ -51,6 +51,8 @@ class Result:
 
 class FakeCollection:
     def __init__(self) -> None:
+        self.name = "test_collection"
+        self.database = AsyncMock()
         self.documents: list[dict[str, Any]] = []
         self.deleted_filters: list[dict[str, Any]] = []
         self.created_indexes: list[tuple[Any, dict[str, Any]]] = []
@@ -571,3 +573,15 @@ async def test_client_ownership_is_immutable_and_cleanup_is_idempotent() -> None
     await owned_store.close()
     await owned_store.close()
     assert created.close_count == 1
+
+
+async def test_auto_create_indexes_on_first_read_only() -> None:
+    collection = FakeCollection()
+    provider = MongoDBSessionStore(cast(Any, collection), options=options(auto_create_indexes=True))
+    assert not collection.created_indexes
+    await provider.get("session-1")
+    await provider.get("session-1")
+    collection.database.create_collection.assert_awaited_once_with(
+        collection.name, check_exists=False
+    )
+    assert len(collection.created_indexes) == 3
