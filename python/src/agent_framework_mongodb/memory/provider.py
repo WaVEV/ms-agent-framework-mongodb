@@ -24,10 +24,12 @@ from .._shared.error_handling import OperationKind, translate_pymongo_error
 from .._shared.field_paths import validate_field_path
 from .._shared.indexes import RegularIndexManager, VectorIndexDefinition, VectorIndexManager
 from .._shared.observability import instrument
+from .._shared.provisioning import IndexSetup
 from ..errors import (
     MongoDBConfigurationError,
     MongoDBEmbeddingError,
     MongoDBEmbeddingGenerationError,
+    MongoDBIndexMissingError,
     MongoDBIntegrationError,
     MongoDBMappingError,
     MongoDBPersistenceError,
@@ -129,6 +131,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         memory_transform: Callable[[Message], str | None] | None = None,
         max_memory_chars: int | None = None,
         vector_field: str = "content_embedding",
+        auto_create_indexes: bool = False,
         mongo_client: AsyncMongoClient[MongoDocument] | None = None,
         collection: AsyncCollection[MongoDocument] | None = None,
     ) -> None:
@@ -154,6 +157,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 )
         self.database_name = _require_non_empty(database_name, option_name="database_name")
         self.collection_name = _require_non_empty(collection_name, option_name="collection_name")
+        self._index_setup = IndexSetup(auto_create_indexes)
+        self._missing_index_warned = False
         self.index_name = _require_non_empty(index_name, option_name="index_name")
         self.vector_field = validate_field_path(vector_field, option_name="vector_field")
         self.application_id = _normalize_scope(application_id, option_name="application_id")
@@ -291,6 +296,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 ),
                 timeout=self.retrieval_timeout,
             )
+        except MongoDBTimeoutError:
+            raise
         except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB Memory retrieval deadline exceeded.") from exc
 
@@ -315,6 +322,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "limit": limit,
             "filter": self._scope_filter(session_id=session_id, for_vector_search=True),
         }
+        await self._index_setup.run(self._setup_indexes, operation="retrieval")
         if self.automated_embedding_model is None:
             vector_stage["queryVector"] = list((await self._embed([query]))[0])
         else:
@@ -346,6 +354,20 @@ class MongoDBMemoryContextProvider(ContextProvider):
             raise
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, operation="retrieval") from exc
+        if not documents:
+            try:
+                index = await self.validate_vector_search_index(require_ready=False)
+            except MongoDBIndexMissingError:
+                if not self._index_setup.enabled:
+                    raise
+                if not self._missing_index_warned:
+                    _LOGGER.warning(
+                        "Memory vector index '%s' is missing. Run ensure_vector_search_index().",
+                        self.index_name,
+                    )
+                    self._missing_index_warned = True
+            else:
+                self._index_setup.warn_if_building(index)
         return [_message_from_document(document) for document in documents]
 
     @instrument("memory", "persist")
@@ -362,6 +384,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 self._store(messages, session_id=session_id, state=state),
                 timeout=self.persistence_timeout,
             )
+        except MongoDBTimeoutError:
+            raise
         except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB Memory persistence deadline exceeded.") from exc
 
@@ -402,6 +426,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             for field, value in self._scope_fields(session_id=session_id).items()
             if value is not None
         }
+        await self._index_setup.run(self._setup_indexes, operation="persistence")
         vectors: Sequence[tuple[float, ...] | None] = (
             await self._embed([text for _, _, text in accepted])
             if self.automated_embedding_model is None
@@ -657,6 +682,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
     async def _delete_many(self, query: MongoDocument) -> int:
         if not query:
             raise MongoDBConfigurationError("Unbounded empty deletion filters are forbidden.")
+        await self._index_setup.run(self._setup_indexes, operation="persistence")
         try:
             result = await self.collection.delete_many(query)
             return int(result.deleted_count)
@@ -727,6 +753,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         }
         if include_text:
             projection.update(content=1, message_id=1)
+        await self._index_setup.run(self._setup_indexes, operation="retrieval")
         try:
             find_cursor = self.collection.find(
                 query,
@@ -745,6 +772,11 @@ class MongoDBMemoryContextProvider(ContextProvider):
     @property
     def _vector_search_path(self) -> str:
         return self.vector_field if self.automated_embedding_model is None else "content"
+
+    async def _setup_indexes(self) -> None:
+        await self._vector_index_manager().ensure(
+            wait_until_ready=False, timeout=60.0, poll_interval=1.0, update_existing=False
+        )
 
     def _vector_index_manager(self) -> VectorIndexManager:
         return VectorIndexManager(

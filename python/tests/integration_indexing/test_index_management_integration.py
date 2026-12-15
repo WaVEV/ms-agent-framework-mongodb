@@ -65,9 +65,6 @@ async def test_public_facades_manage_real_indexes_with_targeted_cleanup() -> Non
         )
     )
     try:
-        regular = await memory.ensure_regular_indexes()
-        assert all(item.state is MongoDBIndexState.READY for item in regular)
-
         memory_vector = await memory.ensure_vector_search_index(
             wait_until_ready=True, timeout=300, poll_interval=2
         )
@@ -82,6 +79,9 @@ async def test_public_facades_manage_real_indexes_with_targeted_cleanup() -> Non
             rag_vector.state,
             rag_search.state,
         } == {MongoDBIndexState.READY}
+        regular = await memory.ensure_regular_indexes()
+        assert all(item.state is MongoDBIndexState.READY for item in regular)
+
         assert len(await rag.list_indexes()) == 2
         assert (await rag.inspect_search_index()).queryable is True
 

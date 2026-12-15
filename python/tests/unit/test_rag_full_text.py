@@ -85,6 +85,9 @@ class FakeCursor:
 
 
 class FakeDatabase:
+    async def create_collection(self, name: str, *, check_exists: bool) -> None:
+        assert name and not check_exists
+
     def __init__(self) -> None:
         self.collections: dict[str, FakeCollection] = {}
 

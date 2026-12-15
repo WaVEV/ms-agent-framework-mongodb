@@ -275,6 +275,7 @@ class MongoDBRAGProviderOptions:
     automated_embedding_field: str | None = None
     rerank_model: str | None = None
     rerank_candidates: int | None = None
+    auto_create_indexes: bool = False
 
     def __post_init__(self) -> None:
         mode = _mode(self.mode)

@@ -27,6 +27,7 @@ from agent_framework_mongodb import (
     MongoDBMappingError,
     MongoDBPersistenceError,
     MongoDBRetrievalError,
+    MongoDBTimeoutError,
 )
 
 
@@ -65,6 +66,8 @@ class FakeCursor:
 
 class FakeCollection:
     def __init__(self) -> None:
+        self.name = "test_collection"
+        self.database = AsyncMock()
         self.documents: list[dict[str, Any]] = []
         self.sequence = 0
         self.find_filter: dict[str, Any] | None = None
@@ -1096,3 +1099,74 @@ async def test_validate_indexes_rejects_reservation_ttl_mismatch() -> None:
 
     with pytest.raises(MongoDBIndexMismatchError, match="history_reservation_ttl"):
         await provider.validate_indexes()
+
+
+async def test_auto_create_indexes_on_first_read_only() -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(
+        cast(Any, collection), options=options(auto_create_indexes=True)
+    )
+    assert not collection.created_indexes
+    await provider.get_messages("session-1")
+    await provider.get_messages("session-1")
+    collection.database.create_collection.assert_awaited_once_with(
+        collection.name, check_exists=False
+    )
+    assert len(collection.created_indexes) == 4
+
+
+@pytest.mark.parametrize("operation", ["read", "save", "clear"])
+async def test_first_history_operation_deadline_covers_setup(operation: str) -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(
+        cast(Any, collection),
+        options=options(
+            auto_create_indexes=True,
+            retrieval_timeout=0.02 if operation == "read" else None,
+            persistence_timeout=0.02 if operation != "read" else None,
+        ),
+    )
+
+    async def blocked_create(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(1)
+
+    collection.database.create_collection.side_effect = blocked_create
+    with pytest.raises(MongoDBTimeoutError, match="deadline exceeded"):
+        if operation == "read":
+            await provider.get_messages("session-1")
+        elif operation == "save":
+            await provider.save_messages("session-1", [Message("user", ["hello"])])
+        else:
+            await provider.clear_messages("session-1")
+    assert not collection.created_indexes
+    assert not collection.documents
+    assert not collection.deleted_filters
+    collection.database.create_collection.side_effect = None
+    assert await provider.get_messages("session-1") == []
+    assert collection.database.create_collection.await_count == 2
+
+
+async def test_history_read_deadline_includes_wait_for_concurrent_setup() -> None:
+    collection = FakeCollection()
+    provider = MongoDBHistoryProvider(
+        cast(Any, collection), options=options(auto_create_indexes=True, retrieval_timeout=0.02)
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause_setup(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+
+    collection.database.create_collection.side_effect = pause_setup
+    writer = asyncio.create_task(provider.clear_messages("session-1"))
+    try:
+        async with asyncio.timeout(1):
+            await started.wait()
+            with pytest.raises(MongoDBTimeoutError, match="retrieval deadline exceeded"):
+                await provider.get_messages("session-1")
+    finally:
+        release.set()
+        await writer
+    assert await provider.get_messages("session-1") == []
+    collection.database.create_collection.assert_awaited_once()

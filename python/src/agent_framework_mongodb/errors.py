@@ -38,7 +38,7 @@ class MongoDBAuthorizationError(MongoDBIntegrationError):
 
 
 class MongoDBIndexError(MongoDBIntegrationError):
-    """Base exception for Search index failures."""
+    """Base exception for MongoDB index failures."""
 
 
 class MongoDBIndexMissingError(MongoDBIndexError):
@@ -54,7 +54,7 @@ class MongoDBIndexNotReadyError(MongoDBIndexError):
 
 
 class MongoDBIndexFailedError(MongoDBIndexError):
-    """Raised when an index entered a permanent failed state."""
+    """Raised when an index operation fails or an index enters a failed state."""
 
 
 class MongoDBRetrievalError(MongoDBIntegrationError):

@@ -7,6 +7,7 @@ import logging
 from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from agent_framework import (
@@ -95,6 +96,8 @@ class Result:
 
 class FakeCollection:
     def __init__(self) -> None:
+        self.name = "test_collection"
+        self.database = AsyncMock()
         self.aggregate_documents: list[dict[str, Any]] = []
         self.aggregate_pipeline: list[dict[str, Any]] | None = None
         self.inserted: list[dict[str, Any]] = []
@@ -334,6 +337,7 @@ async def test_search_allows_session_when_durable_scope_is_unset_after_construct
         await memory.search("blue")
     assert collection.aggregate_pipeline is None
 
+    collection.aggregate_documents = [{"role": "user", "content": "blue"}]
     await memory.search("blue", session_id="session-1")
 
     assert collection.aggregate_pipeline is not None
@@ -813,14 +817,7 @@ async def test_hooks_fail_open_for_operations_but_propagate_cancellation(
         (OperationFailure("authentication failed", code=18), MongoDBAuthorizationError),
         (OperationFailure("index missing", code=27), MongoDBIndexMissingError),
         (OperationFailure("index mismatch", code=85), MongoDBIndexMismatchError),
-        (
-            OperationFailure(
-                "search index building",
-                code=125,
-                details={"codeName": "SearchIndexNotReady"},
-            ),
-            MongoDBIndexNotReadyError,
-        ),
+        (OperationFailure("index build in progress", code=285), MongoDBIndexNotReadyError),
         (OperationFailure("command unsupported", code=59), MongoDBCapabilityError),
         (OperationFailure("invalid command", code=2), MongoDBConfigurationError),
         (OperationFailure("programmer error", code=8), MongoDBRetrievalError),
@@ -1287,3 +1284,13 @@ async def test_direct_operation_deadlines_surface_stable_timeout_error() -> None
 
     with pytest.raises(MongoDBTimeoutError):
         await memory.search("query")
+
+
+async def test_empty_search_raises_for_missing_index_and_nonempty_search_skips_check() -> None:
+    collection = FakeCollection()
+    memory = provider(collection)
+    with pytest.raises(MongoDBIndexMissingError, match=memory.index_name):
+        await memory.search("query")
+    collection.database.create_collection.assert_not_awaited()
+    collection.aggregate_documents = [{"role": "user", "content": "blue"}]
+    assert [message.text for message in await memory.search("query")] == ["blue"]

@@ -13,15 +13,12 @@ from pymongo.errors import PyMongoError
 from pymongo.operations import SearchIndexModel
 
 from ..errors import (
-    MongoDBCapabilityError,
     MongoDBConfigurationError,
     MongoDBIndexFailedError,
     MongoDBIndexMismatchError,
     MongoDBIndexMissingError,
     MongoDBIndexNotReadyError,
-    MongoDBRetrievalError,
     MongoDBTimeoutError,
-    MongoDBTransientRetrievalError,
 )
 from ..indexing import (
     MongoDBIndexResult,
@@ -30,15 +27,16 @@ from ..indexing import (
     MongoDBSearchIndexDefinition,
     MongoDBVectorIndexDefinition,
 )
-from .error_handling import translate_pymongo_error
+from .error_handling import translate_index_error
 from .observability import instrument
+from .provisioning import CollectionNamespace, ensure_collection
 
 
 class _Cursor(Protocol):
     async def to_list(self, *, length: int | None) -> list[dict[str, Any]]: ...
 
 
-class _SearchIndexCollection(Protocol):
+class _SearchIndexCollection(CollectionNamespace, Protocol):
     async def list_search_indexes(self, *, name: str | None = None) -> _Cursor: ...
 
     async def create_search_index(self, model: SearchIndexModel) -> str: ...
@@ -48,7 +46,7 @@ class _SearchIndexCollection(Protocol):
     async def drop_search_index(self, name: str) -> None: ...
 
 
-class _RegularIndexCollection(Protocol):
+class _RegularIndexCollection(CollectionNamespace, Protocol):
     async def list_indexes(self) -> _Cursor: ...
 
     async def create_index(self, keys: list[tuple[str, int]], **kwargs: Any) -> str: ...
@@ -153,7 +151,7 @@ class VectorIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, "list Search indexes", inspecting=True) from exc
         return tuple(
             _vector_result(document, self.definition)
             for document in documents
@@ -167,12 +165,12 @@ class VectorIndexManager:
 
     async def validate_result(self, *, require_ready: bool = True) -> MongoDBIndexResult:
         """Validate and return the redacted immutable state."""
-        inspected = await self.validate(require_ready=require_ready)
-        return _vector_result(inspected, self.definition)
+        return self.validate_inspected_result(await self.inspect(), require_ready=require_ready)
 
     @instrument("indexing", "ensure_index")
     async def create(self) -> MongoDBIndexResult:
         """Explicitly submit index creation without reporting command acceptance as ready."""
+        await ensure_collection(self._collection)
         try:
             await self._collection.create_search_index(
                 SearchIndexModel(
@@ -184,7 +182,7 @@ class VectorIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"create index '{self.expected.name}'") from exc
         return MongoDBIndexResult(self.definition, MongoDBIndexState.BUILDING, "ACCEPTED", False)
 
     @instrument("indexing", "ensure_index")
@@ -195,7 +193,7 @@ class VectorIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"update index '{self.expected.name}'") from exc
         return MongoDBIndexResult(self.definition, MongoDBIndexState.BUILDING, "ACCEPTED", False)
 
     @instrument("indexing", "delete")
@@ -206,7 +204,7 @@ class VectorIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"drop index '{self.expected.name}'") from exc
 
     @instrument("indexing", "validate_index")
     async def inspect(self) -> Mapping[str, Any] | None:
@@ -220,17 +218,20 @@ class VectorIndexManager:
                 f"Vector Search index '{self.expected.name}' inspection timed out."
             ) from exc
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(
+                exc, f"inspect index '{self.expected.name}'", inspecting=True
+            ) from exc
         return documents[0] if documents else None
 
-    async def validate(self, *, require_ready: bool = True) -> Mapping[str, Any]:
-        inspected = await self.inspect()
+    def validate_inspected_result(
+        self, inspected: Mapping[str, Any] | None, *, require_ready: bool
+    ) -> MongoDBIndexResult:
         if inspected is None:
             raise MongoDBIndexMissingError(
                 f"Vector Search index '{self.expected.name}' does not exist; create it explicitly."
             )
         self._validate_inspected(inspected, require_ready=require_ready)
-        return inspected
+        return _vector_result(inspected, self.definition)
 
     def _validate_inspected(
         self,
@@ -262,7 +263,9 @@ class VectorIndexManager:
         wait_until_ready: bool,
         timeout: float,
         poll_interval: float,
+        update_existing: bool = True,
     ) -> Mapping[str, Any] | None:
+        await ensure_collection(self._collection)
         inspected = await self.inspect()
         definition = self.expected.document()
         mutated = False
@@ -291,12 +294,14 @@ class VectorIndexManager:
                             f"Vector Search index '{self.expected.name}' uses another embedding "
                             "mode. Use a different index name for this mode."
                         ) from exc
+                    if not update_existing:
+                        raise
                     await self._collection.update_search_index(self.expected.name, definition)
                     mutated = True
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"ensure index '{self.expected.name}'") from exc
         if mutated and not wait_until_ready:
             return _accepted_document(
                 name=self.expected.name,
@@ -431,10 +436,6 @@ class VectorIndexManager:
             )
 
 
-def _translate_index_error(error: PyMongoError) -> Exception:
-    return translate_pymongo_error(error, "retrieval", feature="indexing")
-
-
 @dataclass(frozen=True, slots=True)
 class SearchIndexDefinition:
     """Expected application-owned MongoDB Search index properties."""
@@ -492,7 +493,7 @@ class SearchIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(exc, "list Search indexes", inspecting=True) from exc
         return tuple(
             _search_result(document, self.definition)
             for document in documents
@@ -504,11 +505,11 @@ class SearchIndexManager:
         return _search_result(inspected, self.definition)
 
     async def validate_result(self, *, require_ready: bool = True) -> MongoDBIndexResult:
-        inspected = await self.validate(require_ready=require_ready)
-        return _search_result(inspected, self.definition)
+        return self.validate_inspected_result(await self.inspect(), require_ready=require_ready)
 
     @instrument("indexing", "ensure_index")
     async def create(self) -> MongoDBIndexResult:
+        await ensure_collection(self._collection)
         try:
             await self._collection.create_search_index(
                 SearchIndexModel(definition=self.expected.document(), name=self.expected.name)
@@ -516,7 +517,7 @@ class SearchIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(exc, f"create index '{self.expected.name}'") from exc
         return MongoDBIndexResult(self.definition, MongoDBIndexState.BUILDING, "ACCEPTED", False)
 
     @instrument("indexing", "ensure_index")
@@ -526,7 +527,7 @@ class SearchIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(exc, f"update index '{self.expected.name}'") from exc
         return MongoDBIndexResult(self.definition, MongoDBIndexState.BUILDING, "ACCEPTED", False)
 
     @instrument("indexing", "delete")
@@ -536,7 +537,7 @@ class SearchIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(exc, f"drop index '{self.expected.name}'") from exc
 
     @instrument("indexing", "validate_index")
     async def inspect(self) -> Mapping[str, Any] | None:
@@ -550,17 +551,20 @@ class SearchIndexManager:
                 f"MongoDB Search index '{self.expected.name}' inspection timed out."
             ) from exc
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(
+                exc, f"inspect index '{self.expected.name}'", inspecting=True
+            ) from exc
         return documents[0] if documents else None
 
-    async def validate(self, *, require_ready: bool = True) -> Mapping[str, Any]:
-        inspected = await self.inspect()
+    def validate_inspected_result(
+        self, inspected: Mapping[str, Any] | None, *, require_ready: bool
+    ) -> MongoDBIndexResult:
         if inspected is None:
             raise MongoDBIndexMissingError(
                 f"MongoDB Search index '{self.expected.name}' does not exist; create it explicitly."
             )
         self._validate_inspected(inspected, require_ready=require_ready)
-        return inspected
+        return _search_result(inspected, self.definition)
 
     def _validate_inspected(
         self,
@@ -592,7 +596,9 @@ class SearchIndexManager:
         wait_until_ready: bool,
         timeout: float,
         poll_interval: float,
+        update_existing: bool = True,
     ) -> Mapping[str, Any] | None:
+        await ensure_collection(self._collection)
         inspected = await self.inspect()
         definition = self.expected.document()
         mutated = False
@@ -607,12 +613,14 @@ class SearchIndexManager:
                 try:
                     self._validate_definition(inspected)
                 except MongoDBIndexMismatchError:
+                    if not update_existing:
+                        raise
                     await self._collection.update_search_index(self.expected.name, definition)
                     mutated = True
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_search_index_error(exc) from exc
+            raise translate_index_error(exc, f"ensure index '{self.expected.name}'") from exc
         if mutated and not wait_until_ready:
             return _accepted_document(
                 name=self.expected.name,
@@ -851,17 +859,6 @@ def _search_mapping_sequence(value: object) -> tuple[Mapping[str, object], ...]:
     return ()
 
 
-def _translate_search_index_error(error: PyMongoError) -> Exception:
-    translated = _translate_index_error(error)
-    if isinstance(translated, MongoDBCapabilityError):
-        return MongoDBCapabilityError("MongoDB Search indexes are unavailable.")
-    if isinstance(translated, MongoDBTransientRetrievalError):
-        return MongoDBTransientRetrievalError("MongoDB Search index operation failed transiently.")
-    if isinstance(translated, MongoDBRetrievalError):
-        return MongoDBRetrievalError("MongoDB Search index operation failed.")
-    return translated
-
-
 def _state(document: Mapping[str, Any] | None) -> tuple[MongoDBIndexState, str | None, bool]:
     if document is None:
         return MongoDBIndexState.MISSING, None, False
@@ -1096,7 +1093,7 @@ class RegularIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, "list regular indexes", inspecting=True) from exc
         return tuple(self._result(document) for document in documents)
 
     @instrument("indexing", "validate_index")
@@ -1128,6 +1125,7 @@ class RegularIndexManager:
 
     @instrument("indexing", "ensure_index")
     async def create(self) -> tuple[MongoDBIndexResult, ...]:
+        await ensure_collection(self._collection)
         results: list[MongoDBIndexResult] = []
         for definition in self.expected:
             results.append(await self.create_named(definition.name))
@@ -1145,10 +1143,11 @@ class RegularIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"create regular index '{name}'") from exc
         return await self.inspect(name)
 
     async def ensure(self) -> tuple[MongoDBIndexResult, ...]:
+        await ensure_collection(self._collection)
         listed = await self.list()
         by_name = {item.definition.name: item for item in listed}
         for expected in self.expected:
@@ -1172,7 +1171,7 @@ class RegularIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_index_error(exc) from exc
+            raise translate_index_error(exc, f"drop regular index '{name}'") from exc
 
     def _expected(self, name: str) -> MongoDBRegularIndexDefinition:
         definition = next((item for item in self.expected if item.name == name), None)

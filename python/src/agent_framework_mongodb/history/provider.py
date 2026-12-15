@@ -24,8 +24,9 @@ from pymongo.errors import (
 
 from .._shared.client import MongoClientHandle
 from .._shared.document_size import MAX_BSON_DOCUMENT_SIZE, validate_document_size_before_sequence
-from .._shared.error_handling import OperationKind, translate_pymongo_error
+from .._shared.error_handling import OperationKind, translate_index_error, translate_pymongo_error
 from .._shared.observability import instrument
+from .._shared.provisioning import IndexSetup, ensure_regular_indexes
 from ..errors import (
     MongoDBConfigurationError,
     MongoDBIndexMismatchError,
@@ -96,6 +97,7 @@ class MongoDBHistoryProviderOptions:
     store_context_from: frozenset[str] | None = None
     store_outputs: bool = True
     max_document_size_bytes: int = MAX_BSON_DOCUMENT_SIZE
+    auto_create_indexes: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -177,6 +179,7 @@ class MongoDBHistoryProvider(HistoryProvider):
         if collection is not None and mongo_client is not None:
             raise MongoDBConfigurationError("Provide either collection or mongo_client, not both.")
         self.options = options
+        self._index_setup = IndexSetup(options.auto_create_indexes)
         self.database_name = cast(str, _scope_value(database_name, "database_name"))
         self.collection_name = cast(str, _scope_value(collection_name, "collection_name"))
         self._direct_retry_state: dict[str, Any] = {}
@@ -288,6 +291,7 @@ class MongoDBHistoryProvider(HistoryProvider):
         return messages
 
     async def _get_messages(self, scope: MongoDocument) -> list[Message]:
+        await self._index_setup.run(self.ensure_indexes, operation="retrieval")
         await self._reject_legacy_scope(scope)
         query: MongoDocument = {
             "_kind": "message",
@@ -399,6 +403,7 @@ class MongoDBHistoryProvider(HistoryProvider):
         messages: Sequence[Message],
         state: dict[str, Any] | None,
     ) -> None:
+        await self._index_setup.run(self.ensure_indexes, operation="persistence")
         candidates = self._prepare_message_documents(scope, messages)
         retry_state = state if state is not None else self._direct_retry_state
         batch_fingerprint = _history_batch_fingerprint(
@@ -573,20 +578,8 @@ class MongoDBHistoryProvider(HistoryProvider):
         """Clear exactly one authorized session and return acknowledged message count."""
         scope = self._session_scope(session_id)
         try:
-            result = await _with_timeout(
-                self.collection.delete_many({"_kind": "message", **scope}),
-                self.options.persistence_timeout,
-                operation="persistence",
-            )
-            await _with_timeout(
-                self.collection.delete_one(
-                    {"_id": _counter_id(scope), "_kind": "sequence", **scope}
-                ),
-                self.options.persistence_timeout,
-                operation="persistence",
-            )
-            await _with_timeout(
-                self.collection.delete_many({"_kind": "reservation", **scope}),
+            return await _with_timeout(
+                self._clear_messages(scope),
                 self.options.persistence_timeout,
                 operation="persistence",
             )
@@ -596,8 +589,13 @@ class MongoDBHistoryProvider(HistoryProvider):
             raise
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "persistence") from exc
-        count = int(result.deleted_count)
-        return count
+
+    async def _clear_messages(self, scope: MongoDocument) -> int:
+        await self._index_setup.run(self.ensure_indexes, operation="persistence")
+        result = await self.collection.delete_many({"_kind": "message", **scope})
+        await self.collection.delete_one({"_id": _counter_id(scope), "_kind": "sequence", **scope})
+        await self.collection.delete_many({"_kind": "reservation", **scope})
+        return int(result.deleted_count)
 
     @instrument("indexing", "ensure_index")
     async def ensure_indexes(self) -> tuple[str, ...]:
@@ -663,14 +661,7 @@ class MongoDBHistoryProvider(HistoryProvider):
                 },
             )
         )
-        try:
-            return tuple(
-                [await self.collection.create_index(keys, **kwargs) for keys, kwargs in definitions]
-            )
-        except asyncio.CancelledError:
-            raise
-        except PyMongoError as exc:
-            raise _translate_mongo_error(exc, "persistence") from exc
+        return await ensure_regular_indexes(self.collection, definitions)
 
     @instrument("indexing", "validate_index")
     async def validate_indexes(self) -> None:
@@ -681,7 +672,7 @@ class MongoDBHistoryProvider(HistoryProvider):
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_mongo_error(exc, "retrieval") from exc
+            raise translate_index_error(exc, "validate regular indexes", inspecting=True) from exc
         by_name = {str(index.get("name")): index for index in indexes}
         partial = {
             "_kind": "message",
@@ -820,6 +811,8 @@ async def _with_timeout(
 ) -> _T:
     try:
         return await asyncio.wait_for(awaitable, timeout=timeout)
+    except MongoDBTimeoutError:
+        raise
     except TimeoutError as exc:
         raise MongoDBTimeoutError(f"MongoDB History {operation} deadline exceeded.") from exc
 
