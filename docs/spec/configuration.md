@@ -15,8 +15,9 @@ Samples and integration tests should use consistent environment variables:
 | `MONGODB_RAG_SEARCH_INDEX` | RAG Search index |
 | `MONGODB_TEST_DATABASE` | Optional isolated integration-test database |
 
-Chat and embedding model configuration belongs to the chosen model provider and must not be embedded into MongoDB
-provider settings.
+Applications configure chat models and client-side embedding models through their chosen model providers. In Python
+[Automated Embedding mode](features/index-management.md#vector-search-embedding-modes), set
+`automated_embedding_model` on the MongoDB provider or its options to select the model used by the Vector Search index.
 
 Connection strings and credentials must never be committed. Samples must fail with clear setup guidance when required
 variables are absent.

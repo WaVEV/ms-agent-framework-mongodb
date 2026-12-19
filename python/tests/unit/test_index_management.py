@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import runpy
 from collections.abc import Awaitable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from agent_framework_mongodb import (
     MongoDBRegularIndexDefinition,
     MongoDBSearchMode,
     MongoDBTimeoutError,
+    MongoDBVectorIndexDefinition,
 )
 
 
@@ -181,6 +183,41 @@ def rag(collection: Collection) -> MongoDBRAGContextProvider:
     return MongoDBRAGContextProvider(direct)
 
 
+@pytest.fixture
+def auto_embed_index() -> dict[str, Any]:
+    return {
+        "name": "knowledge_vector",
+        "type": "vectorSearch",
+        "status": "READY",
+        "queryable": True,
+        "latestDefinitionVersion": {"version": 1},
+        "latestDefinition": {
+            "fields": [
+                {
+                    "type": "autoEmbed",
+                    "path": "content",
+                    "modality": "text",
+                    "model": "voyage-4",
+                }
+            ]
+        },
+    }
+
+
+def automated_rag(index: dict[str, Any], similarity: str) -> MongoDBRAGProvider:
+    collection = Collection()
+    collection.search_indexes.append(index)
+    return MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.VECTOR_ANN,
+            automated_embedding_model="voyage-4",
+            vector_index_name="knowledge_vector",
+            similarity=similarity,
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+
 async def test_memory_vector_facade_reports_building_then_ready_and_drops_explicitly() -> None:
     collection = Collection()
     provider = memory(collection)
@@ -197,6 +234,271 @@ async def test_memory_vector_facade_reports_building_then_ready_and_drops_explic
 
     await provider.drop_vector_search_index()
     assert collection.dropped_search == ["agent_framework_memory"]
+
+
+async def test_automated_vector_index_creates_and_validates_model_path_and_filters() -> None:
+    collection = Collection()
+    provider = MongoDBMemoryContextProvider(
+        automated_embedding_model="voyage-4",
+        user_id="test-user",
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    accepted = await provider.create_vector_search_index()
+    definition = accepted.definition
+    assert isinstance(definition, MongoDBVectorIndexDefinition)
+    assert definition.automated_embedding_model == "voyage-4"
+    assert definition.dimensions is None
+    stored = collection.search_indexes[0]
+    assert stored["type"] == "vectorSearch"
+    fields = stored["latestDefinition"]["fields"]
+    assert fields[0] == {
+        "type": "autoEmbed",
+        "path": "content",
+        "modality": "text",
+        "model": "voyage-4",
+        "similarity": "cosine",
+    }
+    assert definition.document()["fields"] == fields
+    assert {field["path"] for field in fields[1:]} == {
+        "application_id",
+        "agent_id",
+        "user_id",
+        "session_id",
+    }
+
+    stored.update(status="READY", queryable=True)
+    fields[0].pop("similarity")  # Atlas can omit default settings in an index definition.
+    observed = replace(definition, filter_paths=tuple(sorted(definition.filter_paths)))
+    assert (await provider.validate_vector_search_index()).definition == observed
+    assert (await provider.list_vector_search_indexes())[0].definition == observed
+
+    fields[0]["numDimensions"] = 512
+    inspected = (await provider.inspect_vector_search_index()).definition
+    assert isinstance(inspected, MongoDBVectorIndexDefinition)
+    assert inspected.dimensions == 512
+    serialized = inspected.document()["fields"]
+    assert isinstance(serialized, list)
+    assert serialized[0]["numDimensions"] == 512
+    del fields[0]["numDimensions"]
+
+    fields[0]["model"] = "voyage-4-lite"
+    with pytest.raises(MongoDBIndexMismatchError, match="model or modality"):
+        await provider.validate_vector_search_index()
+    await provider.ensure_vector_search_index(wait_until_ready=False)
+    assert collection.updated == [(provider.index_name, definition.document())]
+
+    fields[0].update(model="voyage-4", path="somewhere_else")
+    with pytest.raises(MongoDBIndexMismatchError, match="path"):
+        await provider.validate_vector_search_index()
+    fields[0]["path"] = "content"
+    fields.pop()
+    with pytest.raises(MongoDBIndexMismatchError, match="missing required filter paths"):
+        await provider.validate_vector_search_index()
+
+
+async def test_hybrid_index_facades_handle_atlas_local_index_metadata() -> None:
+    collection = Collection()
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=MongoDBSearchMode.HYBRID_RRF,
+            automated_embedding_model="voyage-4",
+            vector_index_name="knowledge_vector",
+            search_index_name="knowledge_search",
+        ),
+        collection=collection,  # type: ignore[arg-type]
+    )
+    await provider.create_vector_search_index()
+    await provider.create_search_index()
+    vector_index, search_index = collection.search_indexes
+    for index in (vector_index, search_index):
+        del index["type"]
+        index.update(status="READY", queryable=True)
+
+    assert [index.definition.name for index in await provider.list_vector_search_indexes()] == [
+        "knowledge_vector"
+    ]
+    assert [index.definition.name for index in await provider.list_search_indexes()] == [
+        "knowledge_search"
+    ]
+    vector = await provider.ensure_vector_search_index(wait_until_ready=True, timeout=0.1)
+    search = await provider.ensure_search_index(wait_until_ready=True, timeout=0.1)
+    assert vector.state is MongoDBIndexState.READY
+    assert search.state is MongoDBIndexState.READY
+    assert collection.updated == []
+
+    vector_index["type"] = "search"
+    with pytest.raises(MongoDBIndexMismatchError, match="wrong index type"):
+        await provider.validate_vector_search_index()
+
+
+async def test_automated_index_reads_effective_similarity_from_active_definition(
+    auto_embed_index: dict[str, Any],
+) -> None:
+    field = auto_embed_index["latestDefinition"]["fields"][0]
+    auto_embed_index["statusDetail"] = [
+        {
+            "mainIndex": {
+                "definitionVersion": {"version": 1},
+                "definition": {
+                    "fields": [{**field, "quantization": "float", "similarity": "dotProduct"}]
+                },
+            },
+        }
+    ]
+    provider = automated_rag(auto_embed_index, "dotProduct")
+
+    inspected = await provider.inspect_vector_search_index()
+    validated = await provider.validate_vector_search_index()
+    assert isinstance(inspected.definition, MongoDBVectorIndexDefinition)
+    assert inspected.definition.similarity == "dotProduct"
+    assert validated.definition == inspected.definition
+
+    cosine_provider = automated_rag(auto_embed_index, "cosine")
+    with pytest.raises(MongoDBIndexMismatchError, match="wrong similarity"):
+        await cosine_provider.validate_vector_search_index()
+
+    # An explicit setting in the requested definition takes precedence.
+    field["similarity"] = "cosine"
+    assert (await cosine_provider.validate_vector_search_index()).definition == (
+        await cosine_provider.inspect_vector_search_index()
+    ).definition
+
+
+@pytest.mark.parametrize(
+    "quantization, expected",
+    [
+        (None, "cosine"),
+        ("scalar", "cosine"),
+        ("float", "dotProduct"),
+        ("binary", "euclidean"),
+        ("binaryNoRescore", "euclidean"),
+    ],
+)
+async def test_automated_index_infers_similarity_without_active_definition(
+    auto_embed_index: dict[str, Any], quantization: str | None, expected: str
+) -> None:
+    field = auto_embed_index["latestDefinition"]["fields"][0]
+    if quantization is not None:
+        field["quantization"] = quantization
+    result = await automated_rag(auto_embed_index, expected).validate_vector_search_index()
+
+    assert isinstance(result.definition, MongoDBVectorIndexDefinition)
+    assert result.definition.similarity == expected
+
+
+async def test_automated_index_ignores_stale_and_unrelated_active_fields(
+    auto_embed_index: dict[str, Any],
+) -> None:
+    field = auto_embed_index["latestDefinition"]["fields"][0]
+    effective = {**field, "similarity": "dotProduct"}
+    auto_embed_index["statusDetail"] = [
+        {
+            "mainIndex": {
+                "definitionVersion": {"version": 0},
+                "definition": {"fields": [effective]},
+            }
+        },
+        {
+            "mainIndex": {
+                "definitionVersion": {"version": 1},
+                "definition": {
+                    "fields": [
+                        {**effective, "path": "title"},
+                        {**effective, "type": "vector"},
+                        {**effective, "similarity": 42},
+                    ]
+                },
+            }
+        },
+    ]
+    provider = automated_rag(auto_embed_index, "cosine")
+
+    result = await provider.validate_vector_search_index()
+    assert isinstance(result.definition, MongoDBVectorIndexDefinition)
+    assert result.definition.similarity == "cosine"
+    with pytest.raises(MongoDBIndexMismatchError, match="wrong similarity"):
+        await automated_rag(auto_embed_index, "dotProduct").validate_vector_search_index()
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"latestDefinitionVersion": None},
+        {"statusDetail": "invalid"},
+        {"statusDetail": [None, {"mainIndex": None}]},
+        {
+            "statusDetail": [
+                {"mainIndex": {"definitionVersion": {"version": 1}, "definition": None}},
+                {
+                    "mainIndex": {
+                        "definitionVersion": {"version": 1},
+                        "definition": {"fields": "invalid"},
+                    }
+                },
+            ]
+        },
+    ],
+)
+async def test_automated_index_ignores_malformed_active_metadata(
+    auto_embed_index: dict[str, Any], metadata: dict[str, Any]
+) -> None:
+    auto_embed_index["statusDetail"] = []
+    auto_embed_index.update(metadata)
+
+    result = await automated_rag(auto_embed_index, "cosine").validate_vector_search_index()
+    assert isinstance(result.definition, MongoDBVectorIndexDefinition)
+    assert result.definition.similarity == "cosine"
+
+
+@pytest.mark.parametrize(
+    "definition, message",
+    [
+        (None, "no inspectable definition"),
+        ({"fields": {}}, "no fields definition"),
+        ({"fields": [None, "invalid"]}, "no fields definition"),
+    ],
+)
+async def test_automated_index_rejects_malformed_requested_definition(
+    auto_embed_index: dict[str, Any], definition: object, message: str
+) -> None:
+    auto_embed_index["latestDefinition"] = definition
+
+    with pytest.raises(MongoDBIndexMismatchError, match=message):
+        await automated_rag(auto_embed_index, "cosine").validate_vector_search_index()
+
+
+@pytest.mark.parametrize("definition", [None, {}])
+async def test_automated_index_rejects_unknown_index_type(
+    auto_embed_index: dict[str, Any], definition: object
+) -> None:
+    del auto_embed_index["type"]
+    auto_embed_index["latestDefinition"] = definition
+
+    with pytest.raises(MongoDBIndexMismatchError, match="wrong index type"):
+        await automated_rag(auto_embed_index, "cosine").validate_vector_search_index()
+
+
+@pytest.mark.parametrize("existing_automated", [False, True])
+async def test_memory_ensure_does_not_replace_an_index_from_the_other_embedding_mode(
+    existing_automated: bool,
+) -> None:
+    collection = Collection()
+    manual = memory(collection)
+    automated = MongoDBMemoryContextProvider(
+        automated_embedding_model="voyage-4",
+        application_id="app",
+        collection=collection,  # type: ignore[arg-type]
+    )
+    existing, target = (automated, manual) if existing_automated else (manual, automated)
+    await existing.create_vector_search_index()
+    collection.search_indexes[0].update(status="READY", queryable=True)
+
+    with pytest.raises(MongoDBIndexMismatchError, match="Use a different index name"):
+        await target.ensure_vector_search_index(wait_until_ready=False)
+
+    assert collection.updated == []
+    await existing.validate_vector_search_index()
 
 
 async def test_memory_regular_compound_and_ttl_indexes_are_separate_and_validated() -> None:
@@ -252,6 +554,10 @@ async def test_rag_context_facade_manages_vector_and_search_indexes_independentl
         }
     )
     assert vector.definition.index_type == "vectorSearch"
+    assert isinstance(vector.definition, MongoDBVectorIndexDefinition)
+    assert vector.definition.document()["fields"] == [
+        {"type": "vector", "path": "embedding", "numDimensions": 3, "similarity": "cosine"}
+    ]
     assert search.definition.index_type == "search"
     assert [result.definition.name for result in await provider.list_indexes()] == [
         "knowledge_vector",

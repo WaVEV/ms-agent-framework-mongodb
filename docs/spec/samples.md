@@ -29,8 +29,10 @@ It MUST also contain equivalent Python and .NET scenario samples where the frame
 - `SessionPersistence`: save, reload, compare-and-swap, expiration, and authorized deletion
 - `WorkflowCheckpointResume`: pending approval, resume, lineage, latest lookup, pagination, and cleanup
 
-Each sample must document prerequisites, environment variables, index definitions, model/embedding dimensions, how to
-run it, expected output, and cleanup behavior.
+Each sample must document prerequisites, environment variables, index definitions, any required model or embedding
+dimensions, how to run it, expected output, and cleanup behavior. The
+[Python Automated Embedding quickstart](../../python/samples/README.md#automated-embedding) covers Memory and hybrid
+RAG and includes the Atlas Local `:preview` setup.
 
 The root README must explain when to choose Memory, exact Chat History, RAG, Session Store, Workflow Checkpoint Store,
 or a deliberate combination. It must not imply that RAG learns from conversations, that Memory reconstructs an exact
