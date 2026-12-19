@@ -62,12 +62,23 @@ class Collection:
         ]
         return object()
 
-    def find(self, query: dict[str, Any], *, sort: list[tuple[str, int]], limit: int) -> Cursor:
+    def find(
+        self,
+        query: dict[str, Any],
+        *,
+        sort: list[tuple[str, int]],
+        limit: int,
+        collation: dict[str, Any],
+    ) -> Cursor:
+        assert collation == {"locale": "simple"}
+        scope_filter = query["scope_discriminator"]
+        assert scope_filter["$type"] == "string"
+        equalities = {**query, "scope_discriminator": scope_filter["$eq"]}
         cursor = Cursor(
             [
                 document
                 for document in self.documents
-                if all(document.get(key) == value for key, value in query.items())
+                if all(document.get(key) == value for key, value in equalities.items())
             ]
         )
         return cursor.sort(*sort[0]).limit(limit)
