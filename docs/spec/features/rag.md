@@ -464,8 +464,10 @@ The provider returns score order from MongoDB, with one MongoDB-native exception
 explicitly enabled, the provider appends a `$rerank` stage (Atlas Native Reranking, GA on MongoDB Atlas with
 MongoDB 9.0+, using Voyage AI reranking models) after the retrieval stage:
 
-- A single option turns it on for Vector ANN, full-text, and Hybrid RRF retrieval; Vector ENN is excluded because
-  exact search cannot over-fetch the candidate pool a reranker needs.
+- A single option enables reranking for Vector ANN, full-text, and Hybrid RRF retrieval in both providers.
+  Python also supports Vector ENN. It sets `$vectorSearch.limit` to the effective rerank candidate count,
+  keeps `exact: true`, omits `numCandidates`, and applies the final `top_k` limit after `$rerank`.
+  The .NET provider rejects reranking with Vector ENN during configuration validation.
 - The model (for example `rerank-2.5`, `rerank-3`), the pre-rerank candidate count (`numDocsToRerank`, bounded by
   MongoDB's documented maximum of 1000), and the post-rerank top-K are configurable; the candidate count MUST be
   at least `topK`.

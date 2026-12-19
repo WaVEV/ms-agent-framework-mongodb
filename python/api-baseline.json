@@ -591,8 +591,12 @@
       }
     },
     "MongoDBRAGProviderOptions": {
-      "constructor": "(mode: 'MongoDBSearchMode' = <MongoDBSearchMode.VECTOR_ANN: 'vector_ann'>, vector_dimensions: 'int | None' = None, vector_index_name: 'str | None' = None, search_index_name: 'str | None' = None, search_analyzer: 'str' = 'lucene.standard', id_field: 'str' = '_id', text_fields: 'tuple[str, ...] | list[str]' = ('content',), vector_field: 'str' = 'embedding', similarity: 'str' = 'cosine', source_name_field: 'str | None' = 'source.name', source_url_field: 'str | None' = 'source.url', metadata_fields: 'tuple[str, ...] | list[str]' = (), top_k: 'int' = 5, num_candidates: 'int | None' = None, filter: 'MongoDBFilter | None' = None, vector_weight: 'float' = 1.0, text_weight: 'float' = 1.0, include_score_details: 'bool' = False, parent: 'MongoDBRAGParentOptions | None' = None, automated_embedding_model: 'str | None' = None, automated_embedding_field: 'str | None' = None) -> None",
+      "constructor": "(mode: 'MongoDBSearchMode' = <MongoDBSearchMode.VECTOR_ANN: 'vector_ann'>, vector_dimensions: 'int | None' = None, vector_index_name: 'str | None' = None, search_index_name: 'str | None' = None, search_analyzer: 'str' = 'lucene.standard', id_field: 'str' = '_id', text_fields: 'tuple[str, ...] | list[str]' = ('content',), vector_field: 'str' = 'embedding', similarity: 'str' = 'cosine', source_name_field: 'str | None' = 'source.name', source_url_field: 'str | None' = 'source.url', metadata_fields: 'tuple[str, ...] | list[str]' = (), top_k: 'int' = 5, num_candidates: 'int | None' = None, filter: 'MongoDBFilter | None' = None, vector_weight: 'float' = 1.0, text_weight: 'float' = 1.0, include_score_details: 'bool' = False, parent: 'MongoDBRAGParentOptions | None' = None, automated_embedding_model: 'str | None' = None, automated_embedding_field: 'str | None' = None, rerank_model: 'str | None' = None, rerank_candidates: 'int | None' = None) -> None",
       "members": {
+        "effective_rerank_candidates": {
+          "kind": "method",
+          "signature": "(self, top_k: 'int', num_candidates: 'int | None') -> 'int | None'"
+        },
         "normalize_search_options": {
           "kind": "method",
           "signature": "(self, options: 'MongoDBRAGSearchOptions | None' = None) -> 'MongoDBRAGSearchOptions'"
@@ -600,7 +604,7 @@
       }
     },
     "MongoDBRAGResult": {
-      "constructor": "(id: 'object', text: 'str', score: 'float', metadata: 'Mapping[str, object]', raw_document: 'Mapping[str, object]', source_name: 'str | None' = None, source_url: 'str | None' = None) -> None",
+      "constructor": "(id: 'object', text: 'str', score: 'float', metadata: 'Mapping[str, object]', raw_document: 'Mapping[str, object]', source_name: 'str | None' = None, source_url: 'str | None' = None, rerank_score: 'float | None' = None, score_details: 'Mapping[str, object] | None' = None) -> None",
       "members": {
         "to_citation": {
           "kind": "method",
