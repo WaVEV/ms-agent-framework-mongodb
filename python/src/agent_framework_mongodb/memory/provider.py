@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import TracebackType
@@ -69,6 +69,28 @@ class MemoryMetadataPage:
     next_cursor: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryRecord:
+    """Stored memory text and its origin for administrative inspection."""
+
+    metadata: MemoryMetadata
+    text: str
+    message_id: str | None
+
+    @property
+    def memory_id(self) -> str:
+        """Return the storage ID accepted by delete_memory()."""
+        return self.metadata.memory_id
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryRecordPage:
+    """A bounded page of stored memories."""
+
+    items: tuple[MemoryRecord, ...]
+    next_cursor: str | None
+
+
 class MongoDBMemoryContextProvider(ContextProvider):
     """Store and retrieve scoped semantic conversation memory in MongoDB."""
 
@@ -106,6 +128,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
         retrieval_timeout: float | None = None,
         persistence_timeout: float | None = None,
         retention: timedelta | None = None,
+        memory_transform: Callable[[Message], str | None] | None = None,
+        max_memory_chars: int | None = None,
         vector_field: str = "content_embedding",
         mongo_client: AsyncMongoClient[MongoDocument] | None = None,
         collection: AsyncCollection[MongoDocument] | None = None,
@@ -145,6 +169,16 @@ class MongoDBMemoryContextProvider(ContextProvider):
         if retention is not None and retention <= timedelta(0):
             raise MongoDBConfigurationError("retention must be a positive duration.")
         self.retention = retention
+        if memory_transform is not None and not callable(memory_transform):
+            raise MongoDBConfigurationError("memory_transform must be callable.")
+        if max_memory_chars is not None and (
+            isinstance(max_memory_chars, bool)
+            or not isinstance(cast(object, max_memory_chars), int)
+            or max_memory_chars < 1
+        ):
+            raise MongoDBConfigurationError("max_memory_chars must be a positive integer.")
+        self._memory_transform = memory_transform
+        self._max_memory_chars = max_memory_chars
         self._direct_retry_state: dict[str, Any] = {}
         self._active_retry_attempts: set[str] = set()
 
@@ -324,14 +358,30 @@ class MongoDBMemoryContextProvider(ContextProvider):
             and message.text.strip()
             and not _is_provider_attributed(message)
         ]
-        if not eligible:
+        accepted: list[tuple[int, Message, str]] = []
+        for ordinal, message in enumerate(eligible):
+            text = (
+                message.text
+                if self._memory_transform is None
+                else cast(object, self._memory_transform(message))
+            )
+            if text is None:
+                continue
+            if not isinstance(text, str):
+                raise MongoDBConfigurationError("memory_transform must return a string or None.")
+            if not text.strip() or (
+                self._max_memory_chars is not None and len(text) > self._max_memory_chars
+            ):
+                continue
+            accepted.append((ordinal, message, text))
+        if not accepted:
             return 0
         scope = {
             field: value
             for field, value in self._scope_fields(session_id=session_id).items()
             if value is not None
         }
-        vectors = await self._embed([message.text for message in eligible])
+        vectors = await self._embed([text for _, _, text in accepted])
         now = datetime.now(UTC)
         retry_state = state if state is not None else self._direct_retry_state
         batch_fingerprint = _batch_fingerprint(eligible, scope=scope)
@@ -348,12 +398,12 @@ class MongoDBMemoryContextProvider(ContextProvider):
                 legacy_fingerprint_is_unambiguous,
                 self._active_retry_attempts,
             )
-            if any(not message.message_id for message in eligible)
+            if any(not message.message_id for _, message, _ in accepted)
             else None
         )
         retry_ids = retry_attempt[1] if retry_attempt is not None else {}
         documents: list[MongoDocument] = []
-        for ordinal, (message, vector) in enumerate(zip(eligible, vectors, strict=True)):
+        for (ordinal, message, text), vector in zip(accepted, vectors, strict=True):
             memory_id = _memory_id(
                 message,
                 scope=scope,
@@ -363,7 +413,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             document: MongoDocument = {
                 "_id": memory_id,
                 "role": message.role,
-                "content": message.text,
+                "content": text,
                 "created_at": now,
                 self.vector_field: list(vector),
                 **scope,
@@ -558,6 +608,26 @@ class MongoDBMemoryContextProvider(ContextProvider):
             raise MongoDBConfigurationError("user_id is required for this operation.")
         return await self._delete_many(self._scope_filter())
 
+    @instrument("memory", "delete")
+    async def delete_by_message_id(self, message_id: str, *, session_id: str | None = None) -> int:
+        """Delete memories for a source message within the configured scope."""
+        query = self._scope_filter(session_id=session_id)
+        query["message_id"] = _require_non_empty(message_id, option_name="message_id")
+        return await self._delete_many(query)
+
+    @instrument("memory", "delete")
+    async def delete_by_time_range(
+        self, start: datetime, end: datetime, *, session_id: str | None = None
+    ) -> int:
+        """Delete scoped memories stored at or after start and before end."""
+        start = _utc_range_bound(start, option_name="start")
+        end = _utc_range_bound(end, option_name="end")
+        if start >= end:
+            raise MongoDBConfigurationError("start must be earlier than end.")
+        query = self._scope_filter(session_id=session_id)
+        query["created_at"] = {"$gte": _ceil_millisecond(start), "$lt": _ceil_millisecond(end)}
+        return await self._delete_many(query)
+
     async def _delete_many(self, query: MongoDocument) -> int:
         if not query:
             raise MongoDBConfigurationError("Unbounded empty deletion filters are forbidden.")
@@ -578,6 +648,43 @@ class MongoDBMemoryContextProvider(ContextProvider):
         session_id: str | None = None,
     ) -> MemoryMetadataPage:
         """List content-free metadata using bounded keyset pagination."""
+        documents, next_cursor = await self._list_page(page_size, cursor, session_id)
+        return MemoryMetadataPage(tuple(map(_metadata_from_document, documents)), next_cursor)
+
+    @instrument("memory", "list")
+    async def list_memories(
+        self,
+        *,
+        page_size: int = 50,
+        cursor: str | None = None,
+        session_id: str | None = None,
+    ) -> MemoryRecordPage:
+        """List scoped memories with stored text and source message IDs."""
+        documents, next_cursor = await self._list_page(
+            page_size, cursor, session_id, include_text=True
+        )
+        items: list[MemoryRecord] = []
+        for document in documents:
+            text = document.get("content")
+            if not isinstance(text, str):
+                raise MongoDBMappingError("Memory record requires text content.")
+            items.append(
+                MemoryRecord(
+                    _metadata_from_document(document),
+                    text,
+                    _optional_str(document.get("message_id")),
+                )
+            )
+        return MemoryRecordPage(tuple(items), next_cursor)
+
+    async def _list_page(
+        self,
+        page_size: int,
+        cursor: str | None,
+        session_id: str | None,
+        *,
+        include_text: bool = False,
+    ) -> tuple[list[MongoDocument], str | None]:
         size = _bounded_int(page_size, "page_size", maximum=self.MAX_PAGE_SIZE)
         query = self._scope_filter(session_id=session_id)
         if cursor is not None:
@@ -592,6 +699,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "session_id": 1,
             "expires_at": 1,
         }
+        if include_text:
+            projection.update(content=1, message_id=1)
         try:
             find_cursor = self.collection.find(
                 query,
@@ -604,11 +713,8 @@ class MongoDBMemoryContextProvider(ContextProvider):
             raise
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, operation="retrieval") from exc
-        has_more = len(documents) > size
-        selected = documents[:size]
-        items = tuple(_metadata_from_document(document) for document in selected)
-        next_cursor = str(selected[-1]["_id"]) if has_more and selected else None
-        return MemoryMetadataPage(items, next_cursor)
+        next_cursor = str(documents[size - 1]["_id"]) if len(documents) > size else None
+        return documents[:size], next_cursor
 
     def _vector_index_manager(self) -> VectorIndexManager:
         return VectorIndexManager(
@@ -1147,6 +1253,22 @@ def _contains_only_expected_id_collisions(
 
 def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _utc_range_bound(value: object, *, option_name: str) -> datetime:
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise MongoDBConfigurationError(f"{option_name} must be a timezone-aware datetime.")
+    return value.astimezone(UTC)
+
+
+def _ceil_millisecond(value: datetime) -> datetime:
+    # MongoDB stores integer milliseconds. Round both half-open bounds up to preserve membership.
+    try:
+        return value + timedelta(microseconds=-value.microsecond % 1000)
+    except OverflowError as exc:
+        raise MongoDBConfigurationError(
+            "Date range exceeds supported millisecond precision."
+        ) from exc
 
 
 def _require_non_empty(value: str, *, option_name: str) -> str:
