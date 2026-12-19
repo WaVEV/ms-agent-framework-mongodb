@@ -32,6 +32,7 @@ from .errors import (
     MongoDBTransientRetrievalError,
 )
 from .history import MongoDBHistoryProvider, MongoDBHistoryProviderOptions
+from .index_setup import MongoDBIndexSetup
 from .indexing import (
     MongoDBIndexDefinition,
     MongoDBIndexResult,
@@ -99,6 +100,7 @@ __all__ = [
     "MongoDBIndexMissingError",
     "MongoDBIndexNotReadyError",
     "MongoDBIndexResult",
+    "MongoDBIndexSetup",
     "MongoDBIndexState",
     "MongoDBIntegrationError",
     "MongoDBMappingError",

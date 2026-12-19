@@ -7,6 +7,7 @@ import asyncio
 import os
 from collections.abc import Awaitable, Sequence
 from typing import Any
+from uuid import uuid4
 
 from agent_framework import Embedding, GeneratedEmbeddings, Message
 
@@ -40,6 +41,27 @@ def required_environment(name: str) -> str:
     return value
 
 
+async def _wait_for_memory(
+    provider: MongoDBMemoryContextProvider, session_id: str, message_id: str
+) -> Message:
+    """A ready index can take time to reflect a new write."""
+    deadline = asyncio.timeout(30)
+    try:
+        async with deadline:
+            while True:
+                memories = await provider.search(
+                    "preferred database", session_id=session_id, exact=True
+                )
+                for memory in memories:
+                    if memory.message_id == message_id:
+                        return memory
+                await asyncio.sleep(1)
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        raise TimeoutError("The stored memory was not searchable within 30 seconds.") from exc
+
+
 async def run_memory_quickstart(
     provider: MongoDBMemoryContextProvider,
     *,
@@ -47,17 +69,20 @@ async def run_memory_quickstart(
 ) -> None:
     """Store and retrieve one memory record with optional retention."""
     async with provider:
-        await provider.store(
-            [Message("user", ["MongoDB is my preferred database."], message_id="quickstart-1")],
-            session_id="quickstart-session",
-        )
+        # For development, set auto_create_indexes=True and omit this explicit wait.
         await provider.ensure_vector_search_index(wait_until_ready=True)
-        for memory in await provider.search("preferred database", exact=True):
+        session_id = f"quickstart-{uuid4()}"
+        message_id = "quickstart-1"
+        message = Message("user", ["MongoDB is my preferred database."], message_id=message_id)
+        await provider.store([message], session_id=session_id)
+        try:
+            memory = await _wait_for_memory(provider, session_id, message_id)
             print(memory.text)
-        if keep:
-            print("Authorized cleanup skipped by --keep.")
-        else:
-            await provider.clear_session("quickstart-session")
+        finally:
+            if keep:
+                print(f"Kept session {session_id} (--keep).")
+            else:
+                await provider.clear_session(session_id)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

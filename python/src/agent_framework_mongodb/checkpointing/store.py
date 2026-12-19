@@ -38,8 +38,9 @@ from pymongo.errors import (
 
 from .._shared.client import MongoClientHandle
 from .._shared.document_size import validate_document_size_before_sequence
-from .._shared.error_handling import OperationKind, translate_pymongo_error
+from .._shared.error_handling import OperationKind, translate_index_error, translate_pymongo_error
 from .._shared.observability import instrument
+from .._shared.provisioning import IndexSetup, ensure_regular_indexes
 from ..errors import (
     MongoDBConcurrencyError,
     MongoDBConfigurationError,
@@ -111,6 +112,7 @@ class MongoDBCheckpointStorageOptions:
     page_size: int = 100
     max_page_size: int = 1000
     allowed_checkpoint_types: tuple[str, ...] = ()
+    auto_create_indexes: bool = False
 
     def __post_init__(self) -> None:
         for name in ("tenant_id", "workflow_name", "session_id"):
@@ -182,6 +184,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
         if collection is not None and mongo_client is not None:
             raise MongoDBConfigurationError("Provide either collection or mongo_client, not both.")
         self.options = options
+        self._index_setup = IndexSetup(options.auto_create_indexes)
         self.database_name = _required_scope(database_name, "database_name")
         self.collection_name = _required_scope(collection_name, "collection_name")
         self._scope_discriminator = _canonical_hash(
@@ -258,6 +261,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
         identity = self._identity(checkpoint.checkpoint_id)
         payload, payload_hash = _serialize(checkpoint, self._allowed_types)
         _validate_payload_version(checkpoint.version)
+        await self._index_setup.run(self.ensure_indexes, operation="persistence")
         existing = await self._find_one(identity)
         if existing is not None:
             _validate_versions(existing)
@@ -376,6 +380,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
     @instrument("checkpoint_store", "delete")
     async def delete(self, checkpoint_id: CheckpointID) -> bool:
         """Delete one checkpoint from the complete authorized scope."""
+        await self._index_setup.run(self.ensure_indexes, operation="persistence")
         try:
             result = await self.collection.delete_one(self._identity(checkpoint_id))
         except PyMongoError as exc:
@@ -387,6 +392,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
         """Best-effort delete all records in this exact authorized workflow run."""
         partition = self._partition(self.options.workflow_name)
         counter_identity = self._counter_identity()
+        await self._index_setup.run(self.ensure_indexes, operation="persistence")
         try:
             checkpoints_result = await self.collection.delete_many(partition)
             counter_result = await self.collection.delete_one(counter_identity)
@@ -474,12 +480,14 @@ class MongoDBCheckpointStorage(CheckpointStorage):
         sort: list[tuple[str, int]] | None = None,
         projection: MongoDocument | None = None,
     ) -> MongoDocument | None:
+        await self._index_setup.run(self.ensure_indexes, operation="retrieval")
         try:
             return await self.collection.find_one(query, sort=sort, projection=projection)
         except PyMongoError as exc:
             raise _translate_mongo_error(exc, "retrieval") from exc
 
     async def _find_many(self, query: MongoDocument, limit: int) -> list[MongoDocument]:
+        await self._index_setup.run(self.ensure_indexes, operation="retrieval")
         try:
             cursor = self.collection.find(
                 query,
@@ -602,12 +610,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
                 },
             ),
         ]
-        try:
-            return tuple(
-                [await self.collection.create_index(keys, **kwargs) for keys, kwargs in definitions]
-            )
-        except PyMongoError as exc:
-            raise _translate_mongo_error(exc, "persistence") from exc
+        return await ensure_regular_indexes(self.collection, definitions)
 
     @instrument("indexing", "validate_index")
     async def validate_indexes(self) -> None:
@@ -618,7 +621,7 @@ class MongoDBCheckpointStorage(CheckpointStorage):
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise _translate_mongo_error(exc, "retrieval") from exc
+            raise translate_index_error(exc, "validate regular indexes", inspecting=True) from exc
         by_name = {str(index.get("name")): index for index in indexes}
         partial = {
             "_kind": "workflow_checkpoint",

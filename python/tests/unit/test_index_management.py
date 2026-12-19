@@ -5,23 +5,46 @@ import runpy
 from collections.abc import Awaitable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from agent_framework import Embedding, GeneratedEmbeddings
+from agent_framework import AgentResponse, Embedding, GeneratedEmbeddings, Message, SessionContext
+from pymongo.errors import (
+    ConnectionFailure,
+    DuplicateKeyError,
+    NetworkTimeout,
+    OperationFailure,
+    PyMongoError,
+)
 
 from agent_framework_mongodb import (
+    EqualFilter,
+    MongoDBAuthorizationError,
+    MongoDBCapabilityError,
+    MongoDBCheckpointStorage,
+    MongoDBCheckpointStorageOptions,
+    MongoDBConfigurationError,
+    MongoDBHistoryProvider,
+    MongoDBHistoryProviderOptions,
     MongoDBIndexFailedError,
     MongoDBIndexMismatchError,
+    MongoDBIndexMissingError,
     MongoDBIndexNotReadyError,
+    MongoDBIndexSetup,
     MongoDBIndexState,
     MongoDBMemoryContextProvider,
     MongoDBRAGContextProvider,
     MongoDBRAGProvider,
     MongoDBRAGProviderOptions,
+    MongoDBRAGSearchOptions,
     MongoDBRegularIndexDefinition,
     MongoDBSearchMode,
+    MongoDBSessionStore,
+    MongoDBSessionStoreOptions,
     MongoDBTimeoutError,
+    MongoDBTransientPersistenceError,
+    MongoDBTransientRetrievalError,
     MongoDBVectorIndexDefinition,
 )
 
@@ -50,6 +73,8 @@ class Cursor:
 
 class Collection:
     def __init__(self) -> None:
+        self.name = "test_collection"
+        self.database = AsyncMock()
         self.search_indexes: list[dict[str, Any]] = []
         self.regular_indexes: list[dict[str, Any]] = [{"name": "_id_", "key": {"_id": 1}}]
         self.created: list[Any] = []
@@ -159,20 +184,24 @@ class TimingOutCollection(Collection):
         raise TimeoutError
 
 
-def memory(collection: Collection) -> MongoDBMemoryContextProvider:
+def memory(
+    collection: Collection, *, auto_create_indexes: bool = False
+) -> MongoDBMemoryContextProvider:
     return MongoDBMemoryContextProvider(
         Embeddings(),
         vector_dimensions=3,
+        auto_create_indexes=auto_create_indexes,
         application_id="app",
         retention=__import__("datetime").timedelta(days=7),
         collection=collection,  # type: ignore[arg-type]
     )
 
 
-def rag(collection: Collection) -> MongoDBRAGContextProvider:
+def rag(collection: Collection, *, auto_create_indexes: bool = False) -> MongoDBRAGContextProvider:
     direct = MongoDBRAGProvider(
         MongoDBRAGProviderOptions(
             mode=MongoDBSearchMode.HYBRID_RRF,
+            auto_create_indexes=auto_create_indexes,
             vector_dimensions=3,
             vector_index_name="knowledge_vector",
             search_index_name="knowledge_search",
@@ -529,6 +558,46 @@ async def test_memory_regular_compound_and_ttl_indexes_are_separate_and_validate
     ]
 
 
+@pytest.mark.parametrize("operation", ["create", "update", "drop"])
+@pytest.mark.parametrize("vector", [True, False], ids=["vector", "full_text"])
+async def test_search_index_command_failure_preserves_context_and_cause(
+    operation: str, vector: bool
+) -> None:
+    collection = Collection()
+    provider = rag(collection)
+    name = "knowledge_vector" if vector else "knowledge_search"
+    commands = {
+        "create": provider.create_vector_search_index if vector else provider.create_search_index,
+        "update": provider.update_vector_search_index if vector else provider.update_search_index,
+        "drop": provider.drop_vector_search_index if vector else provider.drop_search_index,
+    }
+    failure = OperationFailure("secret command", code=13)
+    with patch.object(collection, f"{operation}_search_index", side_effect=failure):
+        with pytest.raises(MongoDBIndexFailedError, match=f"{operation} index '{name}'") as error:
+            await commands[operation]()
+    assert error.value.__cause__ is failure
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("operation", ["create", "drop"])
+async def test_memory_regular_index_command_failure_preserves_context_and_cause(
+    operation: str,
+) -> None:
+    collection = Collection()
+    provider = memory(collection)
+    failure = OperationFailure("secret command", code=13)
+    with patch.object(collection, f"{operation}_index", side_effect=failure):
+        with pytest.raises(
+            MongoDBIndexFailedError, match=f"{operation} regular index 'memory_scope_admin'"
+        ) as error:
+            if operation == "create":
+                await provider.create_regular_indexes()
+            else:
+                await provider.drop_regular_index("memory_scope_admin")
+    assert error.value.__cause__ is failure
+    assert "secret" not in str(error.value)
+
+
 async def test_rag_context_facade_manages_vector_and_search_indexes_independently() -> None:
     collection = Collection()
     provider = rag(collection)
@@ -576,14 +645,30 @@ async def test_rag_context_facade_manages_vector_and_search_indexes_independentl
     assert collection.dropped_search == ["knowledge_vector", "knowledge_search"]
 
 
-async def test_failed_index_is_not_automatically_retried_or_updated() -> None:
+@pytest.mark.parametrize("vector", [True, False])
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        {"message": "secret command"},
+        {"errorMessage": "secret filter"},
+        {"statusDetail": "secret mapping"},
+        {"statusDetail": [{"message": "secret value"}]},
+    ],
+)
+async def test_failed_index_is_redacted_and_never_automatically_updated(
+    vector: bool, diagnostic: dict[str, Any]
+) -> None:
     collection = Collection()
     provider = rag(collection)
-    await provider.create_vector_search_index()
-    collection.search_indexes[0]["status"] = "FAILED"
-
-    with pytest.raises(MongoDBIndexFailedError, match="explicitly update, drop, or recreate"):
-        await provider.ensure_vector_search_index()
+    create = provider.create_vector_search_index if vector else provider.create_search_index
+    ensure = provider.ensure_vector_search_index if vector else provider.ensure_search_index
+    await create()
+    collection.search_indexes[0].update(status="FAILED", **diagnostic)
+    with pytest.raises(
+        MongoDBIndexFailedError, match="FAILED.*explicitly update, drop, or recreate"
+    ) as error:
+        await ensure()
+    assert "secret" not in str(error.value)
     assert collection.updated == []
 
 
@@ -772,3 +857,586 @@ def test_provisioning_sample_requires_explicit_positive_vector_dimensions(
 
     options = parse_args(["--apply", "--vector-dimensions", "1536"])
     assert options.vector_dimensions == 1536
+
+
+class BuildingCollection(Collection):
+    """Keep builds pending and reject inspection before collection creation."""
+
+    async def aggregate(self, pipeline: list[dict[str, Any]]) -> Cursor:
+        return Cursor([])
+
+    async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
+        assert self.database.create_collection.await_count > 0
+        return await super().list_search_indexes(name=name)
+
+
+class ReadyCollection(BuildingCollection):
+    async def create_search_index(self, model: Any) -> str:
+        name = await super().create_search_index(model)
+        self.search_indexes[-1].update(status="READY", queryable=True)
+        return name
+
+
+@pytest.mark.parametrize("invalid", [1, "false", None])
+def test_auto_setup_requires_a_boolean(invalid: Any) -> None:
+    collection = Collection()
+    with pytest.raises(MongoDBConfigurationError, match="auto_create_indexes must be a boolean"):
+        memory(collection, auto_create_indexes=invalid)
+    collection.database.create_collection.assert_not_awaited()
+
+
+async def test_auto_setup_propagates_failed_index_state_and_retries_after_repair() -> None:
+    collection = ReadyCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    await provider.create_vector_search_index()
+    index = collection.search_indexes[0]
+    index.update(status="FAILED", queryable=False)
+    with pytest.raises(MongoDBIndexFailedError, match="FAILED") as error:
+        await provider.search("query")
+    assert error.value.__cause__ is None
+    index.update(status="READY", queryable=True)
+    collection.database.create_collection.reset_mock()
+    assert await provider.search("retry") == []
+    collection.database.create_collection.assert_awaited_once()
+    assert len(collection.created) == 1
+
+
+async def test_auto_setup_preserves_an_incompatible_full_text_index() -> None:
+    collection = ReadyCollection()
+    provider = auto_rag(collection, MongoDBSearchMode.FULL_TEXT)
+    await provider.create_search_index()
+    collection.search_indexes[0]["latestDefinition"]["mappings"]["dynamic"] = False
+    with pytest.raises(MongoDBIndexMismatchError, match="dynamic mapping"):
+        await provider.search("query")
+    assert not collection.updated
+    assert not collection.dropped_search
+
+
+async def test_auto_setup_preserves_an_incompatible_definition() -> None:
+    collection = ReadyCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    await provider.create_vector_search_index()
+    collection.search_indexes[0]["latestDefinition"]["fields"][0]["numDimensions"] = 4
+    with pytest.raises(MongoDBIndexMismatchError):
+        await provider.search("query")
+    assert not collection.updated
+    assert not collection.dropped_search
+
+
+async def test_absent_collection_during_inspection_is_a_missing_index() -> None:
+    class MissingCollection(Collection):
+        async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
+            raise OperationFailure("collection missing", code=26)
+
+    collection = MissingCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    with pytest.raises(
+        MongoDBIndexMissingError, match=f"{provider.index_name}.*NamespaceNotFound.*26"
+    ):
+        await MongoDBIndexSetup.validate_all(memory=provider)
+    collection.database.create_collection.assert_not_awaited()
+
+
+async def test_memory_first_use_serializes_setup_and_warns_once_after_drop(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    collection = ReadyCollection()
+    provider = memory(collection, auto_create_indexes=True)
+
+    async def yield_during_setup(*args: Any, **kwargs: Any) -> None:
+        # Let the second search reach the setup lock before the first one finishes.
+        await asyncio.sleep(0)
+
+    collection.database.create_collection.side_effect = yield_during_setup
+    collection.database.create_collection.assert_not_awaited()
+    assert await asyncio.gather(provider.search("one"), provider.search("two")) == [[], []]
+    assert len(collection.created) == 1
+    assert "still building" not in caplog.text
+    collection.database.create_collection.assert_awaited_once_with(
+        collection.name, check_exists=False
+    )
+    await provider.drop_vector_search_index()
+    assert await provider.search("three") == []
+    assert await provider.search("four") == []
+    assert caplog.text.count("is missing. Run ensure_vector_search_index()") == 1
+
+
+async def test_memory_retries_failed_setup_and_tolerates_concurrent_collection_creation() -> None:
+    collection = ReadyCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    command = 'not authorized to execute command {create: "secret-tenant"}'
+    failure = OperationFailure(command, code=13, details={"errmsg": command})
+    collection.database.create_collection.side_effect = [
+        failure,
+        OperationFailure("already exists", code=48),
+    ]
+    with pytest.raises(MongoDBIndexFailedError, match="Unauthorized.*13") as error:
+        await provider.search("one")
+    assert error.value.__cause__ is failure
+    assert "secret-tenant" not in str(error.value)
+    assert await provider.search("two") == []
+    assert len(collection.created) == 1
+
+
+@pytest.mark.parametrize("vector", [True, False])
+async def test_index_creation_reports_server_reason_and_original_cause(vector: bool) -> None:
+    failure = OperationFailure(
+        "create failed",
+        code=26,
+        details={
+            "codeName": "NamespaceNotFound",
+            "errmsg": "collection secret-tenant.kb missing",
+            "other": "secret",
+        },
+    )
+
+    class FailingCreate(ReadyCollection):
+        async def create_search_index(self, model: Any) -> str:
+            raise failure
+
+    provider = rag(FailingCreate())
+    ensure = provider.ensure_vector_search_index if vector else provider.ensure_search_index
+    with pytest.raises(MongoDBIndexFailedError, match="NamespaceNotFound.*26") as error:
+        await ensure()
+    assert error.value.__cause__ is failure
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.VECTOR_ANN])
+async def test_rag_first_search_only_creates_required_index(
+    mode: MongoDBSearchMode, caplog: pytest.LogCaptureFixture
+) -> None:
+    collection = BuildingCollection()
+    vector = mode is MongoDBSearchMode.VECTOR_ANN
+    provider = MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            auto_create_indexes=True,
+            vector_dimensions=3 if vector else None,
+            vector_index_name="vector" if vector else None,
+            search_index_name=None if vector else "text",
+        ),
+        embedding_generator=Embeddings() if vector else None,
+        collection=collection,  # type: ignore[arg-type]
+    )
+    assert await provider.search("query") == []
+    assert await provider.search("query") == []
+    name = "vector" if vector else "text"
+    assert [index["name"] for index in collection.search_indexes] == [name]
+    assert caplog.text.count(f"Index '{name}' is still building") == 1
+    assert collection.search_index_reads == 3  # Setup and one validation per query.
+    with pytest.raises(MongoDBIndexNotReadyError):
+        await provider.validate_indexes()
+    collection.database.create_collection.assert_awaited_once()
+
+
+async def test_startup_provisions_memory_and_hybrid_rag_and_validates_without_writes() -> None:
+    collection = Collection()
+    recall = memory(collection, auto_create_indexes=True)
+    context = rag(collection)
+    with pytest.raises(MongoDBIndexMissingError):
+        await MongoDBIndexSetup.validate_all(memory=recall, rag=context)
+    collection.database.create_collection.assert_not_awaited()
+    await MongoDBIndexSetup.ensure_all(memory=recall, rag=context)
+    assert [index["name"] for index in collection.search_indexes] == [
+        recall.index_name,
+        "knowledge_vector",
+        "knowledge_search",
+    ]
+    with pytest.raises(MongoDBIndexNotReadyError):
+        await MongoDBIndexSetup.validate_all(memory=recall, rag=context)
+    await MongoDBIndexSetup.validate_all(memory=recall, rag=context.provider, require_ready=False)
+    assert len(collection.created) == 3
+    assert not collection.updated
+
+
+def regular_providers(
+    collection: Collection,
+) -> tuple[MongoDBHistoryProvider, MongoDBSessionStore, MongoDBCheckpointStorage]:
+    history = MongoDBHistoryProvider(
+        cast(Any, collection),
+        options=MongoDBHistoryProviderOptions(tenant_id="tenant", session_id="session"),
+    )
+    sessions = MongoDBSessionStore(
+        cast(Any, collection), options=MongoDBSessionStoreOptions(tenant_id="tenant")
+    )
+    checkpoints = MongoDBCheckpointStorage(
+        cast(Any, collection),
+        options=MongoDBCheckpointStorageOptions(
+            tenant_id="tenant", workflow_name="workflow", session_id="session"
+        ),
+    )
+    return history, sessions, checkpoints
+
+
+async def test_startup_validates_all_five_providers_without_mutation() -> None:
+    collection = ReadyCollection()
+    history, sessions, checkpoints = regular_providers(collection)
+    recall = memory(collection)
+    context = rag(collection)
+    await MongoDBIndexSetup.ensure_all(
+        history=history,
+        sessions=sessions,
+        checkpoints=checkpoints,
+        memory=recall,
+        rag=context,
+        wait_for_search_indexes=True,
+    )
+    creations = collection.database.create_collection.await_count
+    await MongoDBIndexSetup.validate_all(
+        history=history,
+        sessions=sessions,
+        checkpoints=checkpoints,
+        memory=recall,
+        rag=context,
+    )
+    assert collection.database.create_collection.await_count == creations
+    await collection.drop_index("checkpoint_scope_identity")
+    with pytest.raises(MongoDBIndexMissingError, match="checkpoint_scope_identity"):
+        await MongoDBIndexSetup.validate_all(
+            history=history,
+            sessions=sessions,
+            checkpoints=checkpoints,
+            memory=recall,
+            rag=context,
+        )
+
+
+async def test_memory_can_store_during_build_and_warns_only_on_empty_search(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class MemoryCollection(BuildingCollection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.insert_many = AsyncMock()
+            self.insert_many.return_value.inserted_ids = ["memory"]
+            self.documents: list[dict[str, Any]] = []
+
+        async def aggregate(self, pipeline: list[dict[str, Any]]) -> Cursor:
+            return Cursor(self.documents)
+
+    collection = MemoryCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    assert await provider.store([]) == 0
+    assert not collection.created
+    assert await provider.store([Message("user", ["blue"])]) == 1
+    assert collection.search_indexes[0]["status"] == "BUILDING"
+    assert collection.search_index_reads == 1
+    collection.documents = [{"role": "user", "content": "blue"}]
+    assert [message.text for message in await provider.search("blue")] == ["blue"]
+    assert collection.search_index_reads == 1
+    assert "still building" not in caplog.text
+
+    collection.documents = []
+    assert await provider.search("one") == []
+    assert await provider.search("two") == []
+    assert caplog.text.count(f"Index '{provider.index_name}' is still building") == 1
+    assert len(collection.created) == 1
+    collection.search_indexes[0]["status"] = "FAILED"
+    with pytest.raises(MongoDBIndexFailedError):
+        await provider.search("three")
+
+
+async def test_hybrid_submits_both_builds_and_requires_readiness_before_querying() -> None:
+    collection = BuildingCollection()
+    provider = rag(collection, auto_create_indexes=True)
+    with pytest.raises(MongoDBIndexNotReadyError, match="knowledge_vector"):
+        await provider.search("query")
+    assert len(collection.created) == 2
+    collection.search_indexes[0].update(status="READY", queryable=True)
+    with pytest.raises(MongoDBIndexNotReadyError, match="knowledge_search"):
+        await provider.search("query")
+    assert len(collection.created) == 2
+
+
+@pytest.mark.parametrize("use_memory", [True, False])
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (NetworkTimeout("network timeout"), MongoDBTimeoutError),
+        (ConnectionFailure("disconnected"), MongoDBTransientRetrievalError),
+        (OperationFailure("shutdown", code=91), MongoDBTransientRetrievalError),
+    ],
+)
+async def test_runtime_inspection_failure_preserves_direct_error_and_hooks_fail_open(
+    use_memory: bool, failure: PyMongoError, expected: type[Exception]
+) -> None:
+    class OfflineCollection(Collection):
+        async def aggregate(self, pipeline: list[dict[str, Any]]) -> Cursor:
+            return Cursor([])
+
+        async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
+            raise failure
+
+    collection = OfflineCollection()
+    provider = memory(collection) if use_memory else rag(collection)
+    with pytest.raises(expected) as error:
+        await provider.search("query")
+    assert error.value.__cause__ is failure
+    context = SessionContext(input_messages=[Message("user", ["query"])])
+    await provider.before_run(agent=object(), session=object(), context=context, state={})
+    assert context.context_messages == {}
+
+
+class DelayedCollection(BuildingCollection):
+    visible = False
+
+    async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
+        if not self.visible:
+            return Cursor([])
+        return await super().list_search_indexes(name=name)
+
+
+def auto_rag(collection: Collection, mode: MongoDBSearchMode) -> MongoDBRAGProvider:
+    vector = mode is not MongoDBSearchMode.FULL_TEXT
+    return MongoDBRAGProvider(
+        MongoDBRAGProviderOptions(
+            mode=mode,
+            auto_create_indexes=True,
+            filter=EqualFilter("tenant", "tenant-a"),
+            vector_dimensions=3 if vector else None,
+            vector_index_name="vector" if vector else None,
+            search_index_name="text" if mode is not MongoDBSearchMode.VECTOR_ANN else None,
+        ),
+        embedding_generator=Embeddings() if vector else None,
+        collection=cast(Any, collection),
+    )
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT])
+async def test_auto_setup_validates_first_call_filters_during_delayed_visibility(
+    mode: MongoDBSearchMode, caplog: pytest.LogCaptureFixture
+) -> None:
+    collection = DelayedCollection()
+    provider = auto_rag(collection, mode)
+    options = MongoDBRAGSearchOptions(filter=EqualFilter("category", "books"))
+    assert await provider.search("first", options=options) == []
+    assert await provider.search("again", options=options) == []
+    assert caplog.text.count("is still building") == 1
+    with pytest.raises(MongoDBIndexMissingError):
+        await provider.validate_indexes(require_ready=False)
+    with pytest.raises(MongoDBIndexMismatchError, match="region"):
+        await provider.search(
+            "other", options=MongoDBRAGSearchOptions(filter=EqualFilter("region", "us"))
+        )
+    collection.visible = True
+    collection.search_indexes[0].update(status="READY", queryable=True)
+    assert await provider.search("visible", options=options) == []
+    assert len(collection.created) == 1
+    assert not collection.updated
+    collection.search_indexes.clear()
+    with pytest.raises(MongoDBIndexMissingError):
+        await provider.search("dropped", options=options)
+
+
+async def test_auto_setup_visibility_window_expires_without_polling() -> None:
+    collection = DelayedCollection()
+    provider = auto_rag(collection, MongoDBSearchMode.VECTOR_ANN)
+    with patch("agent_framework_mongodb.rag.provider.time") as clock:
+        clock.monotonic.return_value = 100.0
+        assert await provider.search("first") == []
+        clock.monotonic.return_value = 111.0
+        with pytest.raises(MongoDBIndexMissingError):
+            await provider.search("still missing")
+    assert len(collection.created) == 1
+
+
+async def test_hybrid_retry_validates_and_reuses_pending_vector_index() -> None:
+    class InterruptedCollection(DelayedCollection):
+        fail_once = True
+
+        async def create_search_index(self, model: Any) -> str:
+            if model.document["name"] == "text" and self.fail_once:
+                self.fail_once = False
+                raise NetworkTimeout("text setup interrupted")
+            return await super().create_search_index(model)
+
+    collection = InterruptedCollection()
+    provider = auto_rag(collection, MongoDBSearchMode.HYBRID_RRF)
+    options = MongoDBRAGSearchOptions(filter=EqualFilter("category", "books"))
+    with pytest.raises(MongoDBTimeoutError):
+        await provider.search("first", options=options)
+    with pytest.raises(MongoDBIndexMismatchError, match="region"):
+        await provider.search(
+            "other", options=MongoDBRAGSearchOptions(filter=EqualFilter("region", "us"))
+        )
+    assert [model.document["name"] for model in collection.created] == ["vector"]
+    with pytest.raises(MongoDBIndexNotReadyError, match="vector"):
+        await provider.search("retry", options=options)
+    assert [model.document["name"] for model in collection.created] == ["vector", "text"]
+
+
+async def test_hybrid_submits_both_effective_definitions_before_indexes_are_visible() -> None:
+    collection = DelayedCollection()
+    provider = auto_rag(collection, MongoDBSearchMode.HYBRID_RRF)
+    options = MongoDBRAGSearchOptions(filter=EqualFilter("category", "books"))
+    with pytest.raises(MongoDBIndexNotReadyError, match="vector"):
+        await provider.search("first", options=options)
+    vector, search = collection.search_indexes
+    fields = vector["latestDefinition"]["fields"]
+    assert {field["path"] for field in fields if field["type"] == "filter"} == {
+        "tenant",
+        "category",
+    }
+    mappings = search["latestDefinition"]["mappings"]["fields"]
+    assert {"tenant", "category"} <= mappings.keys()
+    collection.visible = True
+    vector.update(status="READY", queryable=True)
+    with pytest.raises(MongoDBIndexNotReadyError, match="text"):
+        await provider.search("second", options=options)
+
+
+@pytest.mark.parametrize(
+    ("failure", "diagnostic"),
+    [
+        (
+            DuplicateKeyError(
+                "E11000 duplicate key",
+                code=11000,
+                details={
+                    "errmsg": 'E11000 duplicate key error dup key: {user: "secret-user"}',
+                    "keyValue": {"user": "secret-user"},
+                },
+            ),
+            "DuplicateKey (code 11000)",
+        ),
+        (
+            OperationFailure(
+                "secret command",
+                code=99999,
+                details={"codeName": "secret-name", "errmsg": "secret filter"},
+            ),
+            "MongoDB code 99999",
+        ),
+        (ConnectionFailure("mongodb://secret-host"), "No MongoDB error code available"),
+    ],
+)
+async def test_regular_index_creation_exposes_only_safe_diagnostics(
+    failure: PyMongoError, diagnostic: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    class RejectedCollection(Collection):
+        async def create_index(self, keys: Any, **kwargs: Any) -> str:
+            raise failure
+
+    provider = MongoDBHistoryProvider(
+        cast(Any, RejectedCollection()),
+        options=MongoDBHistoryProviderOptions(tenant_id="secret-tenant", session_id="session"),
+    )
+    with pytest.raises(MongoDBIndexFailedError) as error:
+        await provider.ensure_indexes()
+    assert error.value.__cause__ is failure
+    assert "history_scoped_message_unique" in str(error.value)
+    assert diagnostic in str(error.value)
+    assert "secret" not in repr(error.value)
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("use_memory", [True, False])
+@pytest.mark.parametrize(
+    "stage", ["create_collection", "list_search_indexes", "create_search_index"]
+)
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (NetworkTimeout("timeout"), MongoDBTimeoutError),
+        (ConnectionFailure("offline"), MongoDBTransientRetrievalError),
+        (OperationFailure("shutdown", code=91), MongoDBTransientRetrievalError),
+    ],
+)
+async def test_automatic_setup_retrieval_fails_open_and_retries(
+    use_memory: bool, stage: str, failure: PyMongoError, expected: type[Exception]
+) -> None:
+    collection = ReadyCollection()
+    provider = (
+        memory(collection, auto_create_indexes=True)
+        if use_memory
+        else MongoDBRAGContextProvider(auto_rag(collection, MongoDBSearchMode.FULL_TEXT))
+    )
+    target = collection.database if stage == "create_collection" else collection
+    with patch.object(target, stage, AsyncMock(side_effect=failure)):
+        with pytest.raises(expected) as error:
+            await provider.search("query")
+        assert error.value.__cause__ is failure
+        context = SessionContext(input_messages=[Message("user", ["query"])])
+        await provider.before_run(agent=object(), session=object(), context=context, state={})
+        assert context.context_messages == {}
+    assert await provider.search("retry") == []
+    assert len(collection.created) == 1
+
+
+@pytest.mark.parametrize(
+    "stage", ["create_collection", "list_search_indexes", "create_search_index"]
+)
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (NetworkTimeout("timeout"), MongoDBTimeoutError),
+        (ConnectionFailure("offline"), MongoDBTransientPersistenceError),
+        (OperationFailure("shutdown", code=91), MongoDBTransientPersistenceError),
+    ],
+)
+async def test_automatic_setup_write_respects_persistence_fail_fast(
+    stage: str, failure: PyMongoError, expected: type[Exception]
+) -> None:
+    collection = ReadyCollection()
+    provider = memory(collection, auto_create_indexes=True)
+    messages = [Message("user", ["query"])]
+    context = SessionContext(session_id="session", input_messages=messages)
+    cast(Any, context)._response = AgentResponse(messages=[Message("assistant", ["answer"])])
+    target = collection.database if stage == "create_collection" else collection
+    with patch.object(target, stage, AsyncMock(side_effect=failure)):
+        with pytest.raises(expected) as error:
+            await provider.store(messages)
+        assert error.value.__cause__ is failure
+        await provider.after_run(agent=object(), session=object(), context=context, state={})
+        provider.persistence_fail_fast = True
+        with pytest.raises(expected) as strict:
+            await provider.after_run(agent=object(), session=object(), context=context, state={})
+        assert strict.value.__cause__ is failure
+    assert await provider.search("retry") == []
+    assert len(collection.created) == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (13, MongoDBAuthorizationError),
+        (18, MongoDBAuthorizationError),
+        (59, MongoDBCapabilityError),
+    ],
+)
+async def test_index_reads_preserve_authorization_and_capability_errors(
+    code: int, expected: type[Exception]
+) -> None:
+    failure = OperationFailure("secret command", code=code, details={"errmsg": "secret filter"})
+
+    class RejectedReads(Collection):
+        async def list_search_indexes(self, *, name: str | None = None) -> Cursor:
+            raise failure
+
+        async def list_indexes(self) -> Cursor:
+            raise failure
+
+        async def aggregate(self, pipeline: list[dict[str, Any]]) -> Cursor:
+            return Cursor([])
+
+    collection = RejectedReads()
+    history, sessions, checkpoints = regular_providers(collection)
+    recall = memory(collection)
+    direct = rag(collection).provider
+    for read in (
+        lambda: direct.search("query"),
+        lambda: recall.search("query"),
+        direct.validate_search_index,
+        direct.list_search_indexes,
+        direct.list_vector_search_indexes,
+        history.validate_indexes,
+        sessions.validate_indexes,
+        checkpoints.validate_indexes,
+        recall.validate_regular_indexes,
+    ):
+        with pytest.raises(expected) as error:
+            await read()
+        assert error.value.__cause__ is failure
+        assert "secret" not in str(error.value)
+    collection.database.create_collection.assert_not_awaited()
