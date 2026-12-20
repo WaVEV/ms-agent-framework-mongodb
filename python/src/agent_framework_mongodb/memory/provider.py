@@ -104,6 +104,21 @@ class MongoDBMemoryContextProvider(ContextProvider):
     MAX_RESULTS: ClassVar[int] = 100
     MAX_CANDIDATES: ClassVar[int] = 10_000
     MAX_PAGE_SIZE: ClassVar[int] = 100
+    _RESERVED_MEMORY_FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "_id",
+            "content",
+            "role",
+            "created_at",
+            "application_id",
+            "agent_id",
+            "user_id",
+            "session_id",
+            "message_id",
+            "author_name",
+            "expires_at",
+        }
+    )
 
     def __init__(
         self,
@@ -161,6 +176,17 @@ class MongoDBMemoryContextProvider(ContextProvider):
         self._missing_index_warned = False
         self.index_name = _require_non_empty(index_name, option_name="index_name")
         self.vector_field = validate_field_path(vector_field, option_name="vector_field")
+        if self.automated_embedding_model is None:
+            if self.vector_field in self._RESERVED_MEMORY_FIELDS:
+                raise MongoDBConfigurationError(
+                    f"vector_field {self.vector_field!r} is reserved by Memory. "
+                    "Choose a different field such as 'content_embedding'."
+                )
+            if "." in self.vector_field:
+                raise MongoDBConfigurationError(
+                    "vector_field must be a top-level field without dots for client-generated "
+                    "embeddings. Use a name such as 'content_embedding'."
+                )
         self.application_id = _normalize_scope(application_id, option_name="application_id")
         self.agent_id = _normalize_scope(agent_id, option_name="agent_id")
         self.user_id = _normalize_scope(user_id, option_name="user_id")

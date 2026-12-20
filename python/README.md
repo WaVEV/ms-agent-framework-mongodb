@@ -206,6 +206,12 @@ index mutation.
 The Memory provider performs scoped semantic conversation recall. It does not
 replace exact Chat History or authoritative RAG.
 
+With client-generated embeddings, Memory stores vectors in `content_embedding`
+by default. To use a custom field, set `vector_field` to a top-level name
+such as `"embedding"` and use the same path in your Vector Search index.
+The provider rejects dotted paths and names reserved for memory documents
+during initialization. Atlas Automated Embedding always indexes `content`.
+
 ```python
 memory = MongoDBMemoryContextProvider(
     embedding_generator,

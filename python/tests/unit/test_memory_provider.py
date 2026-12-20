@@ -70,6 +70,32 @@ def test_provider_uses_public_context_provider_contract() -> None:
     assert issubclass(MongoDBMemoryContextProvider, ContextProvider)
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "_id",
+        "content",
+        "role",
+        "created_at",
+        "application_id",
+        "agent_id",
+        "user_id",
+        "session_id",
+        "message_id",
+        "author_name",
+        "expires_at",
+    ],
+)
+def test_memory_rejects_reserved_vector_fields(field: str) -> None:
+    with pytest.raises(MongoDBConfigurationError, match=f"vector_field '{field}' is reserved"):
+        create_provider(vector_field=field)
+
+
+def test_memory_rejects_dotted_vector_field() -> None:
+    with pytest.raises(MongoDBConfigurationError, match="vector_field must be a top-level field"):
+        create_provider(vector_field="data.embedding")
+
+
 def test_memory_allows_rag_rerank_score_as_vector_field() -> None:
     provider = create_provider(vector_field="_ragRerankScore")
 
