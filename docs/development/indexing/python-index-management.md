@@ -18,9 +18,14 @@ Framework hooks never call a mutating manager operation.
 Public operations cover list, named inspection, read-only validation, explicit ensure,
 create, update, bounded readiness waiting, and drop. RAG exposes independent Vector
 Search and Search methods. Memory exposes Vector Search separately from regular
-compound and optional TTL methods. `ensure_*` is a deployment action: it creates a
-missing definition or updates a mismatched definition, but it never retries a server
+compound and optional TTL methods. Search provisioning never retries a server
 `FAILED` state.
+
+Regular index provisioning creates missing indexes and raises
+`MongoDBIndexMismatchError` on incompatible definitions, including during opt-in
+first-use setup. Explicitly migrate or recreate the conflicting index before retrying.
+Memory keeps regular indexes separate from first-use Vector Search setup. Its
+`update_regular_index(name)` explicitly drops and recreates a provider-owned index.
 
 The immutable result contracts are exported from `agent_framework_mongodb`:
 
@@ -50,7 +55,11 @@ and server-added defaults do not affect equivalence.
 
 Memory's `memory_scope_admin` compound key order is significant. When retention is
 configured, `memory_expiration_ttl` must index only `expires_at` with
-`expireAfterSeconds: 0`. Search/Vector Search indexes and regular indexes use separate
+`expireAfterSeconds: 0` and no partial filter, so expiration covers all eligible
+memories. Both Memory indexes require non-unique, non-sparse definitions with no
+`partialFilterExpression`. Omitted `unique` and `sparse` flags default to false.
+Other providers intentionally scope some indexes with partial filters and validate
+those filters against their expected definitions. Search/Vector Search indexes and regular indexes use separate
 driver APIs and cannot provision each other. An explicitly configured collation is
 validated; an unconfigured server default is tolerated.
 

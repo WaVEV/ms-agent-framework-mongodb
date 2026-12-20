@@ -27,7 +27,10 @@ from ..indexing import (
     MongoDBSearchIndexDefinition,
     MongoDBVectorIndexDefinition,
 )
-from .error_handling import translate_index_error
+from .error_handling import (
+    translate_index_error,
+    translate_regular_index_creation_error,
+)
 from .observability import instrument
 from .provisioning import CollectionNamespace, ensure_collection
 
@@ -1106,34 +1109,41 @@ class RegularIndexManager:
         return MongoDBIndexResult(expected, MongoDBIndexState.MISSING, None, False)
 
     async def validate(self) -> tuple[MongoDBIndexResult, ...]:
-        listed = await self.list()
+        return self._check_existing(await self.list(), require_all=True)
+
+    def _check_existing(
+        self, listed: tuple[MongoDBIndexResult, ...], *, require_all: bool
+    ) -> tuple[MongoDBIndexResult, ...]:
         by_name = {item.definition.name: item for item in listed}
         validated: list[MongoDBIndexResult] = []
         for expected in self.expected:
             actual = by_name.get(expected.name)
             if actual is None:
+                if not require_all:
+                    continue
                 raise MongoDBIndexMissingError(
                     f"Regular index '{expected.name}' does not exist; create it explicitly."
                 )
             if not self._equivalent(actual.definition, expected):
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{expected.name}' does not match the expected definition; "
-                    "remediation: explicitly update or recreate it."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{expected.name}' does not match the expected definition"
                 )
             validated.append(actual)
         return tuple(validated)
 
     @instrument("indexing", "ensure_index")
     async def create(self) -> tuple[MongoDBIndexResult, ...]:
-        await ensure_collection(self._collection)
-        results: list[MongoDBIndexResult] = []
-        for definition in self.expected:
-            results.append(await self.create_named(definition.name))
-        return tuple(results)
+        return await self.ensure()
 
-    async def create_named(self, name: str) -> MongoDBIndexResult:
+    async def _create_named(self, name: str) -> None:
         definition = self._expected(name)
         kwargs: dict[str, Any] = {"name": definition.name}
+        if definition.unique:
+            kwargs["unique"] = True
+        if definition.sparse:
+            kwargs["sparse"] = True
+        if definition.partial_filter_expression is not None:
+            kwargs["partialFilterExpression"] = dict(definition.partial_filter_expression)
         if definition.expire_after_seconds is not None:
             kwargs["expireAfterSeconds"] = definition.expire_after_seconds
         if definition.collation is not None:
@@ -1143,25 +1153,24 @@ class RegularIndexManager:
         except asyncio.CancelledError:
             raise
         except PyMongoError as exc:
-            raise translate_index_error(exc, f"create regular index '{name}'") from exc
-        return await self.inspect(name)
+            raise translate_regular_index_creation_error(exc, name) from exc
 
     async def ensure(self) -> tuple[MongoDBIndexResult, ...]:
         await ensure_collection(self._collection)
-        listed = await self.list()
-        by_name = {item.definition.name: item for item in listed}
+        existing = self._check_existing(await self.list(), require_all=False)
+        if len(existing) == len(self.expected):
+            return existing
+        names = {item.definition.name for item in existing}
         for expected in self.expected:
-            actual = by_name.get(expected.name)
-            if actual is None:
-                await self.create_named(expected.name)
-            elif not self._equivalent(actual.definition, expected):
-                await self.update(expected.name)
+            if expected.name not in names:
+                await self._create_named(expected.name)
         return await self.validate()
 
     @instrument("indexing", "ensure_index")
     async def update(self, name: str) -> MongoDBIndexResult:
         await self.drop(name)
-        return await self.create_named(name)
+        await self._create_named(name)
+        return await self.inspect(name)
 
     @instrument("indexing", "delete")
     async def drop(self, name: str) -> None:
@@ -1208,6 +1217,9 @@ class RegularIndexManager:
             keys=keys,
             expire_after_seconds=int(expire) if isinstance(expire, int) else None,
             collation=collation,
+            unique=document.get("unique", False),
+            sparse=document.get("sparse", False),
+            partial_filter_expression=document.get("partialFilterExpression"),
         )
         return MongoDBIndexResult(definition, MongoDBIndexState.READY, "READY", True)
 
@@ -1218,6 +1230,9 @@ class RegularIndexManager:
         if (
             actual.name != expected.name
             or actual.keys != expected.keys
+            or actual.unique != expected.unique
+            or actual.sparse != expected.sparse
+            or actual.partial_filter_expression != expected.partial_filter_expression
             or actual.expire_after_seconds != expected.expire_after_seconds
         ):
             return False

@@ -118,6 +118,20 @@ def _index_diagnostic(code: int | None) -> str:
     return f"{label} (code {code})" if label else f"MongoDB code {code}"
 
 
+def translate_regular_index_creation_error(
+    error: PyMongoError, name: str
+) -> MongoDBIntegrationError:
+    if isinstance(error, OperationFailure) and error.code in (
+        _INDEX_OPTIONS_CONFLICT,
+        _INDEX_KEY_SPECS_CONFLICT,
+    ):
+        return MongoDBIndexMismatchError.for_regular_index(
+            f"Regular index '{name}' conflicts with an existing index "
+            f"({_index_diagnostic(error.code)})"
+        )
+    return translate_index_error(error, f"create regular index '{name}'")
+
+
 def translate_index_error(
     error: PyMongoError, operation: str, *, inspecting: bool = False
 ) -> MongoDBIntegrationError:

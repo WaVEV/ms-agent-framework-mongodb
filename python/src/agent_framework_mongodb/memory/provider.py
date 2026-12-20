@@ -896,7 +896,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
         return await self._regular_index_manager().create()
 
     async def ensure_regular_indexes(self) -> tuple[MongoDBIndexResult, ...]:
-        """Explicitly create or replace mismatched regular indexes."""
+        """Create missing regular indexes and reject incompatible existing definitions."""
         return await self._regular_index_manager().ensure()
 
     async def list_regular_indexes(self) -> tuple[MongoDBIndexResult, ...]:

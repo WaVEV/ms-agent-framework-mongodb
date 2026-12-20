@@ -247,7 +247,12 @@
     },
     "MongoDBIndexMismatchError": {
       "constructor": null,
-      "members": {}
+      "members": {
+        "for_regular_index": {
+          "kind": "classmethod",
+          "signature": "(detail: 'str') -> 'Self'"
+        }
+      }
     },
     "MongoDBIndexMissingError": {
       "constructor": null,
@@ -638,7 +643,7 @@
       "members": {}
     },
     "MongoDBRegularIndexDefinition": {
-      "constructor": "(name: 'str', keys: 'tuple[tuple[str, int], ...]', expire_after_seconds: 'int | None' = None, collation: 'tuple[tuple[str, object], ...] | None' = None, index_type: 'str' = 'regular') -> None",
+      "constructor": "(name: 'str', keys: 'tuple[tuple[str, int], ...]', expire_after_seconds: 'int | None' = None, collation: 'tuple[tuple[str, object], ...] | None' = None, index_type: 'str' = 'regular', unique: 'bool' = False, sparse: 'bool' = False, partial_filter_expression: 'Mapping[str, object] | None' = None) -> None",
       "members": {}
     },
     "MongoDBRetrievalError": {
