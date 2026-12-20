@@ -232,6 +232,10 @@ field is absent or `null`. The provider logs a warning when configured without
 Supply the authenticated user's ID for private memory in a multi-user app.
 Search spans sessions within the scope unless you pass `session_id`.
 
+Memory ANN searches default to 20 candidates per requested result, or 60
+candidates with `max_results=3`. If you set `num_candidates` explicitly,
+requesting more results than that budget raises `MongoDBConfigurationError`.
+
 Conversation text can contain planted instructions or false policy claims.
 Automatic recall presents it as untrusted quotes with provenance. Keep policy
 in application instructions or a trusted knowledge source, and ask the agent
@@ -430,6 +434,13 @@ must match the configured index. Explicit index ensure requires provisioner
 privileges. Runtime search needs only read/aggregate and Search query privileges.
 The sample does not ingest or delete documents.
 
+For ANN searches, `num_candidates` defaults to 20 times the effective vector
+search limit, capped at 10,000, following
+[MongoDB's recommendation](https://www.mongodb.com/docs/vector-search/query/aggregation-stages/vector-search-stage/).
+Set `num_candidates` explicitly to tune recall and latency. Higher values can
+improve recall at the cost of increased query latency. The configured value
+must be at least the effective vector search limit.
+
 ## Full-text RAG quickstart
 
 Full-text RAG queries a pre-ingested collection without generating embeddings.
@@ -469,6 +480,15 @@ Hybrid RAG combines ANN and full-text input rankings with MongoDB's native
 `$rankFusion` reciprocal-rank fusion. Both branches independently apply the
 complete typed authorization filter before their candidate limits.
 
+Each branch returns up to 50 documents by default. This limit grows to cover
+a larger `top_k` or reranking pool. A smaller explicit `num_candidates` caps
+both branches if it covers the required results. Increasing `num_candidates`
+above the branch limit expands only ANN exploration.
+
+The optional `num_candidates=100` below sets a 2× budget for the 50-document
+vector branch. Omit it to use the 20× default of 1,000 candidates. In both
+cases, `top_k=5` limits the final fused results.
+
 ```python
 direct = MongoDBRAGProvider(
     MongoDBRAGProviderOptions(
@@ -476,7 +496,7 @@ direct = MongoDBRAGProvider(
         vector_dimensions=1536,
         vector_index_name="knowledge_vector",
         search_index_name="knowledge_search",
-        num_candidates=50,
+        num_candidates=100,
         top_k=5,
         vector_weight=1.0,
         text_weight=1.0,
@@ -522,8 +542,8 @@ options = MongoDBRAGProviderOptions(
 )
 ```
 
-Keep `top_k <= rerank_candidates <= 1000`. In ANN and hybrid RRF, set
-`num_candidates` at least as high as `rerank_candidates`. Results and citation
+Keep `top_k <= rerank_candidates <= 1000`. If you override `num_candidates`
+in ANN or hybrid RRF, it must cover any explicit `rerank_candidates`. Results and citation
 annotations use the final ranking score as `score`. With reranking enabled,
 `score` equals `rerank_score` and `score_details` contains `retrieval_score`,
 `rerank_score`, and `rerank_model`. Hydrated parents inherit both scores from

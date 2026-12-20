@@ -60,6 +60,7 @@ from .options import (
     MongoDBRAGProviderOptions,
     MongoDBRAGSearchOptions,
     MongoDBSearchMode,
+    hybrid_branch_limit,
 )
 from .result import MongoDBRAGResult
 
@@ -252,12 +253,13 @@ class MongoDBRAGProvider:
                 vector_filter = cast(MongoDocument, hybrid_filter["vector"])
                 search_filter = cast(list[MongoDocument], hybrid_filter["search"])
             await self.validate_capabilities()
+            branch_limit = hybrid_branch_limit(retrieval_limit, effective.num_candidates)
             hybrid_vector_stage: MongoDocument = {
                 "index": self.options.vector_index_name,
                 "path": self._vector_search_path,
                 **await self._vector_query(query),
                 "numCandidates": effective.num_candidates,
-                "limit": effective.num_candidates,
+                "limit": branch_limit,
             }
             if vector_filter is not None:
                 hybrid_vector_stage["filter"] = vector_filter
@@ -289,7 +291,7 @@ class MongoDBRAGProvider:
                                             "compound": hybrid_compound,
                                         }
                                     },
-                                    {"$limit": effective.num_candidates},
+                                    {"$limit": branch_limit},
                                 ],
                             }
                         },

@@ -53,7 +53,6 @@ async def main() -> None:
             search_index_name=required_environment("MONGODB_RAG_SEARCH_INDEX"),
             text_fields=("content",),
             vector_field="embedding",
-            num_candidates=50,
             top_k=5,
             vector_weight=1.0,
             text_weight=1.0,

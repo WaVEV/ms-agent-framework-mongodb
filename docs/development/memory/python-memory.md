@@ -29,7 +29,10 @@ configure the authenticated user's ID for private memory.
 
 Search crosses sessions by default within the exact scope. Passing `session_id`
 adds an in-stage session filter. `max_results` is bounded to 100
-and `num_candidates` to 10,000. Optional positive `retrieval_timeout` and
+and `num_candidates` to 10,000. ANN defaults to 20 times the effective
+`max_results` on each call (60 for three results). A smaller explicit budget
+than the requested result count raises `MongoDBConfigurationError` before
+embedding or index setup. Optional positive `retrieval_timeout` and
 `persistence_timeout` values bound their complete embedding/database operation
 and raise `MongoDBTimeoutError` at direct API boundaries.
 

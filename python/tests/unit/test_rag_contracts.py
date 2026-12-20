@@ -57,7 +57,19 @@ def test_ann_options_normalize_sequences_and_defaults() -> None:
     assert options.text_fields == ("content", "summary")
     assert options.metadata_fields == ("metadata.kind",)
     assert options.top_k == 5
-    assert options.num_candidates == 50
+    assert options.num_candidates is None
+    assert options.normalize_search_options().num_candidates == 100
+
+
+def test_ann_candidates_follow_call_limits_unless_explicitly_configured() -> None:
+    options = ann_options(top_k=80)
+    assert options.normalize_search_options().num_candidates == 1600
+    search = MongoDBRAGSearchOptions(top_k=7)
+    assert options.normalize_search_options(search).num_candidates == 140
+    configured = replace(options, num_candidates=80)
+    assert configured.normalize_search_options(search).num_candidates == 80
+    with pytest.raises(MongoDBConfigurationError, match="at least top_k"):
+        configured.normalize_search_options(MongoDBRAGSearchOptions(top_k=81))
 
 
 @pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.HYBRID_RRF])

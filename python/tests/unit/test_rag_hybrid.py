@@ -457,13 +457,68 @@ async def test_implicit_rerank_pool_uses_per_call_candidate_budget(mode: MongoDB
     await provider.search("smaller budget", options=MongoDBRAGSearchOptions(num_candidates=10))
     await provider.search("default budget")
 
-    for pipeline, expected_pool in zip(collection.pipelines, (10, 20), strict=True):
-        assert pipeline[-3]["$rerank"]["numDocsToRerank"] == expected_pool
+    default_limit, default_candidates = (50, 1000) if hybrid else (20, 400)
+    expectations = [(10, 10, 10), (20, default_limit, default_candidates)]
+    for pipeline, (pool, limit, candidates) in zip(collection.pipelines, expectations, strict=True):
+        assert pipeline[-3]["$rerank"]["numDocsToRerank"] == pool
         assert pipeline[-2] == {"$limit": 5}
         if hybrid:
-            assert pipeline[-4] == {"$limit": expected_pool}
+            assert pipeline[-4] == {"$limit": pool}
+            branches = pipeline[0]["$rankFusion"]["input"]["pipelines"]
+            vector = branches["vector"][0]["$vectorSearch"]
+            assert branches["text"][-1] == {"$limit": limit}
         else:
-            assert pipeline[0]["$vectorSearch"]["limit"] == expected_pool
+            vector = pipeline[0]["$vectorSearch"]
+        assert vector["limit"] == limit
+        assert vector["numCandidates"] == candidates
+
+
+@pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.HYBRID_RRF])
+@pytest.mark.parametrize(("pool", "expected"), [(80, 1600), (600, 10_000)])
+async def test_ann_defaults_follow_rerank_limit(
+    mode: MongoDBSearchMode, pool: int, expected: int
+) -> None:
+    collection = FakeCollection()
+    collection.database.server_version = "9.0.0"
+    hybrid = mode is MongoDBSearchMode.HYBRID_RRF
+    provider = MongoDBRAGProvider(
+        hybrid_options(
+            mode=mode,
+            search_index_name="knowledge_search" if hybrid else None,
+            rerank_model="rerank-2.5",
+            rerank_candidates=pool,
+        ),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("reranked")
+    pipeline = collection.pipelines[0]
+    if hybrid:
+        branches = pipeline[0]["$rankFusion"]["input"]["pipelines"]
+        vector = branches["vector"][0]["$vectorSearch"]
+        assert branches["text"][-1] == {"$limit": pool}
+    else:
+        vector = pipeline[0]["$vectorSearch"]
+    assert vector["limit"] == pool
+    assert vector["numCandidates"] == expected
+    assert pipeline[-2] == {"$limit": 5}
+
+
+async def test_hybrid_large_ann_override_does_not_expand_fusion_inputs() -> None:
+    collection = FakeCollection()
+    provider = MongoDBRAGProvider(
+        hybrid_options(),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("query", options=MongoDBRAGSearchOptions(num_candidates=5000))
+    branches = collection.pipelines[0][0]["$rankFusion"]["input"]["pipelines"]
+    vector = branches["vector"][0]["$vectorSearch"]
+    assert vector["limit"] == 50
+    assert vector["numCandidates"] == 5000
+    assert branches["text"][-1] == {"$limit": 50}
 
 
 def test_rerank_candidate_validation_uses_effective_search_limits() -> None:
@@ -500,6 +555,9 @@ async def test_automated_hybrid_uses_query_text_in_search_and_capability_probe()
     pipelines = collection.pipelines[0][0]["$rankFusion"]["input"]["pipelines"]
     vector = pipelines["vector"][0]["$vectorSearch"]
     assert vector["path"] == "body.semantic_text"
+    assert vector["numCandidates"] == 1000
+    assert vector["limit"] == 50
+    assert pipelines["text"][-1] == {"$limit": 50}
     assert vector["query"] == {"text": "hybrid query"}
     assert "queryVector" not in vector
     assert vector["filter"] == {"tenant_id": {"$eq": "tenant-a"}}
@@ -549,7 +607,7 @@ async def test_automated_vector_rag_uses_the_first_text_field(mode: MongoDBSearc
         assert "text" in probe["query"]
         assert "queryVector" not in probe
     else:
-        assert vector["numCandidates"] == 50
+        assert vector["numCandidates"] == 100
 
 
 @pytest.mark.parametrize("model", [42, b"voyage-4"])
