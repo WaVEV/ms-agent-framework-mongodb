@@ -265,17 +265,19 @@ internal sealed class FixtureAgent : AIAgent
 
     private static string FormatRagContext(IEnumerable<ChatMessage>? messages)
     {
+        // The retrieved chunks arrive as one User message with a text part per chunk.
         List<string> citations = (messages ?? [])
-            .Select(static message =>
+            .SelectMany(static message => message.Contents)
+            .OfType<TextContent>()
+            .Where(static chunk => chunk.AdditionalProperties?.ContainsKey("_rag_id") is true)
+            .Select(static chunk =>
             {
-                string source = message.AdditionalProperties?.TryGetValue("_rag_source_name", out object? sourceName) == true &&
+                string source = chunk.AdditionalProperties!.TryGetValue("_rag_source_name", out object? sourceName) &&
                     sourceName is string sourceNameText &&
                     !string.IsNullOrWhiteSpace(sourceNameText)
                         ? sourceNameText
-                        : message.AdditionalProperties?.TryGetValue("_rag_id", out object? id) == true
-                            ? Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"
-                            : "unknown";
-                return $"[{source}] {message.Text}";
+                        : Convert.ToString(chunk.AdditionalProperties["_rag_id"], System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+                return $"[{source}] {chunk.Text}";
             })
             .Where(static text => !string.IsNullOrWhiteSpace(text))
             .ToList();

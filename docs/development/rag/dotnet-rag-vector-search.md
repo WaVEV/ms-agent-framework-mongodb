@@ -35,7 +35,7 @@ and reuses this document's result-mapping, cancellation, and citation sections u
   `$vectorSearch`-first aggregation pipeline, and returns an immutable `IReadOnlyList<MongoDBRAGResult>`.
 - `MongoDBRAGContextProvider` (`dotnet/src/MongoDB.AgentFramework/RAG/MongoDBRAGContextProvider.cs`) — a before-invoke
   `AIContextProvider` that composes a `MongoDBRAGProvider` (composition, not inheritance; the adapter never owns or
-  disposes the composed provider) and maps results into attributed `ChatRole.Tool` messages.
+  disposes the composed provider) and maps results into one attributed `ChatRole.User` message.
 - `MongoDBRAGContextProviderOptions` (`Instructions`, `MaxRecentMessages`) — immutable-copy options for the adapter,
   following the same `Validate()`/internal `Copy()` pattern as every other options type in this package.
 
@@ -163,19 +163,33 @@ gets re-embedded and re-retrieved), and windowing the *unfiltered* message list 
 window landing entirely on such messages, producing an empty query even when real conversation turns exist just
 before them.
 
-Each `MongoDBRAGResult` maps to a `ChatRole.Tool`-tagged `ChatMessage` (**not** `ChatRole.System`/`ChatRole.User` —
-retrieved chunks are data, never instructions) whose single `TextContent` carries a standard
-`Microsoft.Extensions.AI.CitationAnnotation` (`Title` from `SourceName`, `Url` from `SourceUrl` when it parses as an
-absolute URI, `RawRepresentation` set to the complete `MongoDBRAGResult`) — see the `TextSearchProvider`
-compatibility section above. The message's own `AdditionalProperties` additionally carries `_rag_id`, `_rag_score`,
-`_rag_source_name`, and `_rag_source_url` for callers that read the flattened shape, plus two adapter-internal keys:
-`GeneratedTagKey` (`_rag_generated`, `true`) so a later turn's query-building step can recognize and exclude it, and
-`ResultKey` (`_rag_result`) carrying the complete, immutable `MongoDBRAGResult` itself — preserving `Metadata` and
-`RawDocument` for advanced callers without inventing a narrower, lossy representation, since the result type is
-already fully immutable end to end. `Instructions` is a fixed, provider-configured framing sentence that never
-contains chunk content, so a prompt-injection attempt embedded in a chunk cannot alter the framing instructions
-themselves — only the base `AIContextProvider` class decides how the returned `AIContext` is merged with the
-agent's other context.
+The results map to one `ChatRole.User` `ChatMessage` with a `TextContent` per `MongoDBRAGResult` (R-026: a
+`Tool`-role message with no preceding tool call is rejected or dropped by chat APIs). MAF's `TextSearchProvider` also
+injects a `User` message, but as one formatted string; this adapter keeps a part and a citation per chunk instead. The
+earlier design chose `Tool` so retrieved chunks would read as data, never as instructions. A `User` message gives up
+that separation, so chunk text should be treated as untrusted input, as with any retrieved content.
+
+Each `TextContent` carries a standard `Microsoft.Extensions.AI.CitationAnnotation` (`Title` from `SourceName`, `Url`
+from `SourceUrl` when it parses as an absolute URI, `RawRepresentation` set to the complete `MongoDBRAGResult`, which
+keeps `Metadata` and `RawDocument` reachable). The content's `AdditionalProperties` carries `_rag_id`, `_rag_score`,
+`_rag_source_name` and `_rag_source_url`. The message's own `AdditionalProperties` carries only `GeneratedTagKey`
+(`_rag_generated`, `true`). `ChatMessage.Text` concatenates the parts with no separator, so read `Contents` for
+individual chunks; chat clients send the parts separately. Nothing the framework serializes holds a `MongoDBRAGResult`
+or BSON value (R-047), and `RawRepresentation` is ignored by serializers, so it does not survive a session
+round-trip. `Instructions` is a fixed, provider-configured framing sentence that never contains chunk content, so a
+prompt-injection attempt embedded in a chunk cannot alter the framing instructions themselves.
+
+Chat history. The framework tags the message as coming from an `AIContextProvider`.
+`MongoDBChatHistoryProvider` leaves such messages out of stored history by default (R-027). Agent Framework's own
+`InMemoryChatHistoryProvider`, which a `ChatClientAgent` creates when none is set, stores them, so the chunk is
+replayed next to a fresh injection from the second turn on. Set its
+`InMemoryChatHistoryProviderOptions.StorageInputRequestMessageFilter` to keep only `External` messages
+(`InMemoryHistoryInteropTests` pins this).
+
+Query building. In a `ChatClientAgent` run the base `AIContextProvider` passes only the current turn's external
+messages to `ProvideAIContextAsync`, so the query is built from the user's message and never from earlier turns or
+earlier injections. The `_rag_generated` exclusion, the role filter and `MaxRecentMessages` above matter when the
+adapter is called directly with a longer message list.
 
 Fail-open behavior mirrors ADR 0010/Memory exactly: only `MongoDBRetrievalException`, `MongoDBEmbeddingException`,
 and `MongoDBTimeoutException` are caught (logged as a warning, then an empty `AIContext` is returned).

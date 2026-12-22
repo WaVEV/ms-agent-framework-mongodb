@@ -6,6 +6,7 @@ using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.AgentFramework.Tests.RAG;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MemoryEmbeddings = MongoDB.AgentFramework.Tests.Memory.RecordingEmbeddingGenerator;
 
 namespace MongoDB.AgentFramework.Tests.EndToEnd;
 
@@ -77,11 +78,11 @@ public sealed class AgentRunTests : IAsyncLifetime
             "new user message. Actual request: " + Describe(secondRequest));
     }
 
-    [Fact(Skip = "R-026: RAG injects Tool-role messages")]
+    [Fact]
     [Trait("Category", "Integration")]
     public async Task RagContextReachesTheModelAsUserContent()
     {
-        (MongoDBRAGProvider ragProvider, string retrievedText) =
+        (MongoDBRAGProvider ragProvider, string retrievedText, _) =
             await SeedAndProvisionRagAsync(nameof(RagContextReachesTheModelAsUserContent));
         await using (ragProvider)
         {
@@ -95,16 +96,104 @@ public sealed class AgentRunTests : IAsyncLifetime
             await agent.RunAsync("blue widgets", session);
 
             IReadOnlyList<ChatMessage> request = Assert.Single(chatClient.Requests);
-            Assert.True(
-                request.Any(message =>
-                    message.Role != ChatRole.Tool &&
-                    message.Text?.Contains(retrievedText, StringComparison.Ordinal) == true),
-                "The retrieved chunk text should reach the model in a non-Tool message. Actual request: " +
-                Describe(request));
+            ChatMessage context = Assert.Single(
+                request,
+                message => message.Text?.Contains(retrievedText, StringComparison.Ordinal) == true);
+            Assert.Equal(ChatRole.User, context.Role);
+            Assert.DoesNotContain(request, message => message.Role == ChatRole.Tool);
+            TextContent chunk = Assert.IsType<TextContent>(Assert.Single(context.Contents));
+            CitationAnnotation citation = Assert.IsType<CitationAnnotation>(Assert.Single(chunk.Annotations!));
+            Assert.Equal("chunk-1", Assert.IsType<MongoDBRAGResult>(citation.RawRepresentation).Id);
         }
     }
 
-    [Fact(Skip = "R-027: history stores injected context")]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Integration")]
+    public async Task HistoryAndRagWorkTogetherOnOneAgent(bool streaming)
+    {
+        // R-027 and R-047: with both providers on one agent the run must not fail, the retrieved chunk must be
+        // injected on every turn, and it must never be stored in, replayed from, or embedded as part of a later
+        // query.
+        (MongoDBRAGProvider ragProvider, string retrievedText, RecordingEmbeddingGenerator embeddings) =
+            await SeedAndProvisionRagAsync(nameof(HistoryAndRagWorkTogetherOnOneAgent));
+        await using (ragProvider)
+        await using (MongoDBChatHistoryProvider history = await CreateHistoryProviderAsync())
+        {
+            var chatClient = new RecordingChatClient("first-reply", "second-reply");
+            var agent = new ChatClientAgent(
+                chatClient,
+                new ChatClientAgentOptions
+                {
+                    ChatHistoryProvider = history,
+                    AIContextProviders = [new MongoDBRAGContextProvider(ragProvider)],
+                });
+            AgentSession session = await agent.CreateSessionAsync();
+
+            await RunAsync(agent, "blue widgets", session, streaming);
+            await RunAsync(agent, "more blue widgets", session, streaming);
+
+            AssertEachRequestCarries(chatClient, retrievedText);
+            AssertSecondRequestReplaysTheFirstTurn(chatClient);
+            await AssertOnlyTheConversationIsStoredAsync(history);
+
+            // The query for the second turn is built from the conversation, never from the injected chunk.
+            string[] queries = embeddings.Calls.SelectMany(call => call).ToArray();
+            Assert.Contains(queries, query => query.Contains("more blue widgets", StringComparison.Ordinal));
+            Assert.DoesNotContain(queries, query => query.Contains(retrievedText, StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Integration")]
+    public async Task HistoryKeepsMemoryAndRagContextOutOfTheTranscript(bool ragFirst)
+    {
+        // History, Memory and RAG on one agent, in either provider order: each turn injects the recalled memory
+        // and the retrieved chunk once, and only the conversation itself is stored in history.
+        (MongoDBRAGProvider ragProvider, string retrievedText, _) =
+            await SeedAndProvisionRagAsync(nameof(HistoryKeepsMemoryAndRagContextOutOfTheTranscript));
+        await using (ragProvider)
+        {
+            const string RememberedText = "Remember that the customer prefers blue.";
+            var scope = new MongoDBMemoryScope("end-to-end", userId: "user-a");
+            await using var memory = new MongoDBMemoryProvider(
+                _client,
+                _databaseName!,
+                "memories",
+                new MemoryEmbeddings(),
+                3,
+                _ => new MongoDBMemoryProvider.State(scope),
+                new MongoDBMemoryProviderOptions { NumCandidates = 10 });
+            await memory.StoreAsync([new ChatMessage(ChatRole.User, RememberedText)], scope);
+            await memory.EnsureVectorSearchIndexAsync(waitUntilReady: true, timeout: IndexReadyTimeout);
+            await PollUntilAsync(
+                async () => (await memory.SearchAsync("blue", scope, maxResults: 5)).Count > 0,
+                "the stored memory to become searchable");
+
+            await using MongoDBChatHistoryProvider history = await CreateHistoryProviderAsync();
+            var rag = new MongoDBRAGContextProvider(ragProvider);
+            var chatClient = new RecordingChatClient("first-reply", "second-reply");
+            var agent = new ChatClientAgent(
+                chatClient,
+                new ChatClientAgentOptions
+                {
+                    ChatHistoryProvider = history,
+                    AIContextProviders = ragFirst ? [rag, memory] : [memory, rag],
+                });
+            AgentSession session = await agent.CreateSessionAsync();
+
+            await agent.RunAsync("blue widgets", session);
+            await agent.RunAsync("more blue widgets", session);
+
+            AssertEachRequestCarries(chatClient, retrievedText, RememberedText);
+            await AssertOnlyTheConversationIsStoredAsync(history);
+        }
+    }
+
+    [Fact]
     [Trait("Category", "Integration")]
     public async Task HistoryDoesNotPersistRagContext()
     {
@@ -121,11 +210,8 @@ public sealed class AgentRunTests : IAsyncLifetime
         await using var history = new MongoDBChatHistoryProvider(collection, options);
         await history.EnsureIndexesAsync();
 
-        // The context message is injected by a minimal provider rather than by MongoDBRAGContextProvider: the real
-        // RAG provider's message carries a MongoDBRAGResult (in its AdditionalProperties and its citation
-        // annotation) that MongoDBChatHistoryProvider's JSON serializer cannot round-trip, so it would fail in
-        // SerializeMessage before the store's message filtering (R-027) could ever be observed. Injecting the same
-        // Tool-role, chunk-text context message through a serializable provider isolates R-027 exactly.
+        // Any context provider's output is kept out of history, whatever its role. This one injects a Tool-role
+        // message; HistoryAndRagWorkTogetherOnOneAgent covers the real RAG provider.
         const string RetrievedText = "Widgets ship in blue for tenant A.";
         var contextProvider = new FakeRagContextProvider(RetrievedText);
         var chatClient = new RecordingChatClient("first-reply", "second-reply");
@@ -156,6 +242,68 @@ public sealed class AgentRunTests : IAsyncLifetime
         Assert.All(stored, message => Assert.Contains(message.Role, new[] { ChatRole.User, ChatRole.Assistant }));
     }
 
+    private async Task<MongoDBChatHistoryProvider> CreateHistoryProviderAsync()
+    {
+        IMongoCollection<BsonDocument> collection =
+            _client.GetDatabase(_databaseName).GetCollection<BsonDocument>("chat_history");
+        var history = new MongoDBChatHistoryProvider(collection, new MongoDBChatHistoryProviderOptions
+        {
+            ApplicationId = "end-to-end",
+            AgentId = "history-agent",
+            SessionId = "session-a",
+        });
+        await history.EnsureIndexesAsync();
+        return history;
+    }
+
+    private static async Task RunAsync(ChatClientAgent agent, string text, AgentSession session, bool streaming)
+    {
+        if (!streaming)
+        {
+            await agent.RunAsync(text, session);
+            return;
+        }
+
+        await foreach (AgentResponseUpdate _ in agent.RunStreamingAsync(text, session))
+        {
+        }
+    }
+
+    /// <summary>Each request must contain every text exactly once, so nothing is injected twice or replayed.</summary>
+    private static void AssertEachRequestCarries(RecordingChatClient chatClient, params string[] contextTexts)
+    {
+        Assert.Equal(2, chatClient.Requests.Count);
+        foreach (IReadOnlyList<ChatMessage> request in chatClient.Requests)
+        {
+            foreach (string text in contextTexts)
+            {
+                Assert.Single(request, message => message.Text?.Contains(text, StringComparison.Ordinal) == true);
+            }
+
+            Assert.DoesNotContain(request, message => message.Role == ChatRole.Tool);
+        }
+    }
+
+    private static void AssertSecondRequestReplaysTheFirstTurn(RecordingChatClient chatClient)
+    {
+        IReadOnlyList<ChatMessage> secondRequest = chatClient.Requests[1];
+        int firstUser = IndexOf(secondRequest, ChatRole.User, "blue widgets");
+        int firstAssistant = IndexOf(secondRequest, ChatRole.Assistant, "first-reply");
+        int secondUser = IndexOf(secondRequest, ChatRole.User, "more blue widgets");
+        Assert.True(
+            firstUser >= 0 && firstAssistant > firstUser && secondUser > firstAssistant,
+            "The second request should replay the first turn in order before the new question. Actual request: " +
+            Describe(secondRequest));
+    }
+
+    private static async Task AssertOnlyTheConversationIsStoredAsync(MongoDBChatHistoryProvider history)
+    {
+        IReadOnlyList<ChatMessage> stored = await history.GetMessagesAsync("session-a");
+        Assert.Equal(
+            ["blue widgets", "first-reply", "more blue widgets", "second-reply"],
+            stored.Select(message => message.Text));
+    }
+
     private static int IndexOf(IReadOnlyList<ChatMessage> messages, ChatRole role, string text)
     {
         for (int index = 0; index < messages.Count; index++)
@@ -178,7 +326,8 @@ public sealed class AgentRunTests : IAsyncLifetime
     /// chunk. Atlas Search indexes newly written documents asynchronously, so the caller is handed a provider that
     /// is known to return the chunk before an agent run, keeping the run itself deterministic.
     /// </summary>
-    private async Task<(MongoDBRAGProvider Provider, string RetrievedText)> SeedAndProvisionRagAsync(string testName)
+    private async Task<(MongoDBRAGProvider Provider, string RetrievedText, RecordingEmbeddingGenerator Embeddings)> SeedAndProvisionRagAsync(
+        string testName)
     {
         _databaseName = MongoTestEnvironment.CreateDatabaseName(testName);
         const string RetrievedText = "Widgets ship in blue for tenant A.";
@@ -215,9 +364,26 @@ public sealed class AgentRunTests : IAsyncLifetime
             TopK = 5,
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "tenant-a"),
         };
-        var provider = new MongoDBRAGProvider(collection, new RecordingEmbeddingGenerator(), 3, options);
+        var embeddings = new RecordingEmbeddingGenerator();
+        var provider = new MongoDBRAGProvider(collection, embeddings, 3, options);
         await PollUntilSearchableAsync(provider, "blue widgets", "chunk-1");
-        return (provider, RetrievedText);
+        return (provider, RetrievedText, embeddings);
+    }
+
+    private static async Task PollUntilAsync(Func<Task<bool>> condition, string description)
+    {
+        using var cts = new CancellationTokenSource(IndexReadyTimeout);
+        try
+        {
+            while (!await condition())
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cts.Token);
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timed out waiting for {description}.");
+        }
     }
 
     private static async Task PollUntilSearchableAsync(
@@ -247,9 +413,8 @@ public sealed class AgentRunTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Injects a single Tool-role context message carrying retrieved-chunk text, mirroring what
-    /// <see cref="MongoDBRAGContextProvider"/> supplies but without the <see cref="MongoDBRAGResult"/> payload the
-    /// history provider cannot serialize (see <see cref="HistoryDoesNotPersistRagContext"/>).
+    /// Injects a single Tool-role context message, to show that history keeps out injected context of any role
+    /// (see <see cref="HistoryDoesNotPersistRagContext"/>).
     /// </summary>
     private sealed class FakeRagContextProvider(string contextText) : AIContextProvider
     {

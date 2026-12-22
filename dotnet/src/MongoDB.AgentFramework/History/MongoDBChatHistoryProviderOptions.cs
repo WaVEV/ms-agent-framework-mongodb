@@ -35,7 +35,14 @@ public sealed record MongoDBChatHistoryProviderOptions
     /// <summary>Gets the base-provider filter applied to loaded history.</summary>
     public Func<IEnumerable<ChatMessage>, IEnumerable<ChatMessage>>? ProvideOutputMessageFilter { get; init; }
 
-    /// <summary>Gets the base-provider filter applied to request messages before storage.</summary>
+    /// <summary>
+    /// Gets the base-provider filter applied to request messages before storage. When <see langword="null"/>, only
+    /// messages whose source type is <c>External</c> are stored. Any other source type is left out: messages
+    /// injected by AI context providers (RAG chunks, recalled memories), messages replayed from history, and
+    /// messages stamped with a custom source type. A filter set here replaces that default; use
+    /// <c>static messages => messages</c> to store everything. Direct <c>SaveMessagesAsync</c> calls are not
+    /// filtered.
+    /// </summary>
     public Func<IEnumerable<ChatMessage>, IEnumerable<ChatMessage>>? StoreInputRequestMessageFilter { get; init; }
 
     /// <summary>Gets the base-provider filter applied to response messages before storage.</summary>

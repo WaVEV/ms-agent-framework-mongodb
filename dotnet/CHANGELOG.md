@@ -79,6 +79,11 @@ establish a public API compatibility baseline in the SemVer sense -- see
   and `net472`; on `net10.0` and later it is part of the runtime, so the floor
   cannot protect those apps: they need the 10.0.16 or 11.0.1 runtime for
   GHSA-jhxf-6qff-p2jg). Previously Agent Framework was capped below 1.17.0.
+- `MongoDBRAGContextProvider` supplies retrieved chunks as one `User` message
+  with a text part and a citation per chunk, instead of one `Tool` message per
+  chunk. `MongoDBChatHistoryProvider` stores only `External` request messages by
+  default, so injected context (RAG, Memory) is neither stored nor replayed; set
+  `StoreInputRequestMessageFilter` to store more.
 
 ### Removed
 

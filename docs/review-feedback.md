@@ -406,6 +406,39 @@ Users who only want Chat History still get `Microsoft.Agents.AI.Workflows` and `
 
 _Not yet reviewed._
 
+## Upstream issues
+
+Problems in dependencies that we work around or document but can't fix here, to raise with the owning project. IDs
+are `U-001`, `U-002`, ... (never reused). Same severities as above; a title and a line or two. None is filed yet.
+
+| ID | Title | Project | Severity |
+| --- | --- | --- | --- |
+| [U-001](#u-001-in-memory-chat-history-stores-context-provider-messages) | In-memory chat history stores context-provider messages | Agent Framework | major |
+| [U-002](#u-002-chatmessagetext-joins-text-parts-with-no-separator) | `ChatMessage.Text` joins text parts with no separator | Microsoft.Extensions.AI | question |
+| [U-003](#u-003-nuget-restore-breaks-under-a-symlinked-path) | NuGet restore breaks under a symlinked path | NuGet / .NET SDK | question |
+
+### U-001: In-memory chat history stores context-provider messages
+
+**Severity:** major
+
+`ChatHistoryProvider`'s default store filter only drops `ChatHistory`-sourced messages, so the `InMemoryChatHistoryProvider`
+a `ChatClientAgent` creates by default stores `AIContextProvider` output (RAG chunks, memories) and replays it beside a
+fresh injection from turn 2. Reproduced on 1.28.0; our workaround is an external-only store filter (L-032).
+
+### U-002: `ChatMessage.Text` joins text parts with no separator
+
+**Severity:** question
+
+Two `TextContent` parts give `"...blue.Blue is..."`. May be intended; worth asking, since `TextSearchProvider` avoids it by
+formatting one string.
+
+### U-003: NuGet restore breaks under a symlinked path
+
+**Severity:** question
+
+On macOS a repo copy under `/tmp` (a symlink to `/private/tmp`) loses the test project's project-reference graph, so only
+18 of 793 tests were discoverable; `/private/tmp` works. Hit by two reviewers; not yet reduced to a minimal repro.
+
 ## Appendix: .NET assembly dependencies
 
 The package ships one assembly, `MongoDB.AgentFramework.dll`. The top group shows its classes, and every other box

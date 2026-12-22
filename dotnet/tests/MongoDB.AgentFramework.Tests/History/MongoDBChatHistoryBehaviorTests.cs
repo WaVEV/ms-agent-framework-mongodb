@@ -804,6 +804,167 @@ public sealed class MongoDBChatHistoryBehaviorTests
         await owned.DisposeAsync();
     }
 
+    [Fact]
+    public async Task DefaultStoreFilterKeepsOnlyExternalRequestMessages()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await provider.InvokedAsync(
+            new ChatHistoryProvider.InvokedContext(
+                new StubAgent(),
+                new TestSession(),
+                [
+                    new ChatMessage(ChatRole.User, "question"),
+                    new ChatMessage(ChatRole.User, "injected context")
+                        .WithAgentRequestMessageSource(AgentRequestMessageSourceType.AIContextProvider, "rag"),
+                    new ChatMessage(ChatRole.User, "replayed history")
+                        .WithAgentRequestMessageSource(AgentRequestMessageSourceType.ChatHistory, "history"),
+                ],
+                [new ChatMessage(ChatRole.Assistant, "answer")]),
+            default);
+
+        IReadOnlyList<ChatMessage> stored = await provider.GetMessagesAsync("session");
+        Assert.Equal(["question", "answer"], stored.Select(message => message.Text));
+    }
+
+    [Fact]
+    public async Task InjectedContextWithUnserializablePropertiesDoesNotFailTheStore()
+    {
+        // R-047: provider output can carry values System.Text.Json cannot write (a BsonDocument). The default
+        // filter drops it before serialization, so the run does not fail.
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        var context = new ChatMessage(ChatRole.User, "injected context")
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["raw"] = new BsonDocument("a", 1) },
+        }.WithAgentRequestMessageSource(AgentRequestMessageSourceType.AIContextProvider, "rag");
+
+        await provider.InvokedAsync(
+            new ChatHistoryProvider.InvokedContext(
+                new StubAgent(),
+                new TestSession(),
+                [new ChatMessage(ChatRole.User, "question"), context],
+                [new ChatMessage(ChatRole.Assistant, "answer")]),
+            default);
+
+        Assert.Equal(2, MessageDocuments(state).Count);
+    }
+
+    [Fact]
+    public async Task ExplicitStoreFilterReplacesTheDefault()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(
+            state,
+            ValidOptions() with { StoreInputRequestMessageFilter = static messages => messages });
+
+        await provider.InvokedAsync(
+            new ChatHistoryProvider.InvokedContext(
+                new StubAgent(),
+                new TestSession(),
+                [
+                    new ChatMessage(ChatRole.User, "question"),
+                    new ChatMessage(ChatRole.User, "injected context")
+                        .WithAgentRequestMessageSource(AgentRequestMessageSourceType.AIContextProvider, "rag"),
+                ],
+                [new ChatMessage(ChatRole.Assistant, "answer")]),
+            default);
+
+        IReadOnlyList<ChatMessage> stored = await provider.GetMessagesAsync("session");
+        Assert.Equal(["question", "injected context", "answer"], stored.Select(message => message.Text));
+    }
+
+    [Fact]
+    public async Task UnserializableMessagesFailWithAMappingExceptionOnEveryStorePath()
+    {
+        // R-047: a value System.Text.Json cannot write must surface as the package's mapping exception, not as a raw
+        // InvalidCastException, both for a direct save and when the default filter is opted out of.
+        var unserializable = new ChatMessage(ChatRole.User, "question")
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["raw"] = new BsonDocument("a", 1) },
+        };
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await Assert.ThrowsAsync<MongoDBMappingException>(
+            () => provider.SaveMessagesAsync("session", [unserializable]));
+
+        MongoDBChatHistoryProvider optedOut = CreateProvider(
+            state,
+            ValidOptions() with { StoreInputRequestMessageFilter = static messages => messages });
+        await Assert.ThrowsAsync<MongoDBMappingException>(
+            async () => await optedOut.InvokedAsync(
+                new ChatHistoryProvider.InvokedContext(new StubAgent(), new TestSession(), [unserializable], []),
+                default));
+        Assert.Empty(MessageDocuments(state));
+    }
+
+    [Fact]
+    public async Task SaveMessagesAsyncStoresInjectedMessagesVerbatim()
+    {
+        // The default filter applies to the framework's store path only. A direct save is the caller's explicit,
+        // exact batch.
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await provider.SaveMessagesAsync(
+            "session",
+            [
+                new ChatMessage(ChatRole.User, "injected context")
+                    .WithAgentRequestMessageSource(AgentRequestMessageSourceType.AIContextProvider, "rag"),
+            ]);
+
+        IReadOnlyList<ChatMessage> stored = await provider.GetMessagesAsync("session");
+        Assert.Equal(["injected context"], stored.Select(message => message.Text));
+    }
+
+    [Fact]
+    public async Task BatchOfOnlyInjectedMessagesStoresNothingAndLeavesSessionStateUntouched()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        var session = new TestSession();
+
+        await provider.InvokedAsync(
+            new ChatHistoryProvider.InvokedContext(
+                new StubAgent(),
+                session,
+                [
+                    new ChatMessage(ChatRole.User, "injected context")
+                        .WithAgentRequestMessageSource(AgentRequestMessageSourceType.AIContextProvider, "rag"),
+                ],
+                []),
+            default);
+
+        Assert.Empty(MessageDocuments(state));
+        Assert.Empty(state.InsertAttempts);
+        Assert.Equal(0, session.StateBag.Count);
+    }
+
+    [Fact]
+    public async Task OnlyTheExternalSourceTypeIsStoredByDefault()
+    {
+        // Any other source type is excluded, including custom ones that third-party context providers stamp.
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await provider.InvokedAsync(
+            new ChatHistoryProvider.InvokedContext(
+                new StubAgent(),
+                new TestSession(),
+                [
+                    new ChatMessage(ChatRole.User, "question"),
+                    new ChatMessage(ChatRole.User, "custom")
+                        .WithAgentRequestMessageSource(new AgentRequestMessageSourceType("MyCustomMemory"), "mine"),
+                ],
+                []),
+            default);
+
+        IReadOnlyList<ChatMessage> stored = await provider.GetMessagesAsync("session");
+        Assert.Equal(["question"], stored.Select(message => message.Text));
+    }
+
     private static MongoDBChatHistoryProvider CreateProvider(
         HistoryCollectionState state,
         MongoDBChatHistoryProviderOptions? options = null) =>

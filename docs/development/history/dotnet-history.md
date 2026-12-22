@@ -30,10 +30,16 @@ Driver failures preserve their cause in stable retrieval or persistence errors.
 
 The provider overrides only `ProvideChatHistoryAsync` and
 `StoreChatHistoryAsync`. The public base provider continues to filter stored
-request/response messages, merge loaded history with current input, stamp loaded
-messages as `AgentRequestMessageSourceType.ChatHistory`, and avoid re-storing
-history-origin messages. Direct storage and lifecycle storage use the same exact
-serialization and authorization path.
+request/response messages, merge loaded history with current input, and stamp loaded
+messages as `AgentRequestMessageSourceType.ChatHistory`. Unless
+`StoreInputRequestMessageFilter` is set, the provider stores only request messages
+whose source type is `External`, so context-provider output (RAG chunks, recalled
+memories), replayed history and custom-stamped messages are not stored (R-027, R-047,
+L-032). This is an intentional deviation from `docs/spec/features/chat-history.md`,
+which says context messages are appended; the specs are reference-only for .NET.
+Direct storage (`SaveMessagesAsync`) is not filtered. Direct storage and lifecycle
+storage use the same exact serialization and authorization path, and a message
+that cannot be serialized fails with `MongoDBMappingException`.
 
 Every message document contains `_kind: "message"`, `schema_version: 2`,
 `framework_version: 1`, the complete canonical scope, an atomic sequence,

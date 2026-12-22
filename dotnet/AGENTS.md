@@ -5,7 +5,7 @@ a warm machine (Apple silicon), measured 2026-12-02.
 
 ## Test loops
 
-Fast loop: unit tests only, no Docker, ~5 s, 1,098 tests.
+Fast loop: unit tests only, no Docker, ~5 s.
 
 ```bash
 dotnet test MongoDB.AgentFramework.slnx --framework net11.0 --filter "Category!=Integration"
@@ -17,9 +17,9 @@ Full loop: every test on every test target framework, needs Docker, ~30 s.
 dotnet test MongoDB.AgentFramework.slnx
 ```
 
-Integration tests (`Category=Integration`, 16 today, including 3 end-to-end agent tests, 2 of which are `Skip`ped
-citing R-026/R-027) run against a pinned Atlas-local container, started lazily, one per test process — so the full
-loop is safe to run in parallel with other clones. With Docker unavailable they fail fast with a clear message;
+Integration tests (`Category=Integration`, including the end-to-end agent tests) run against a pinned
+Atlas-local container, started lazily, one per test process — so the full loop is safe to run in parallel with other
+clones. With Docker unavailable they fail fast with a clear message;
 setting `MONGODB_URI` points them at an existing deployment instead (CI's weekly real-Atlas job does this).
 Per-feature `--filter` category values: `integration-memory`, `integration-history`, `integration-rag` (the
 `integration-rag-vector` job in `.github/workflows/dotnet-integration.yml`), `integration-rag-search`,

@@ -593,12 +593,66 @@ References to `review-feedback.md` stay in durable files while the branch is in 
 
 Verified: `dotnet build MongoDB.AgentFramework.slnx -p:NetFrameworkTfm=net472` 0 warnings; fast loop 972 + 126 passed.
 
+
+### L-032 · 2026-12-03 · change · RAG context is one User message; history keeps injected context out (R-026, R-027, R-047)
+
+Found by running the two skipped end-to-end tests and a real RAG + history agent against Atlas Local: the model got a
+`Tool` message with no tool call (R-026); `MongoDBChatHistoryProvider` stored injected context and replayed it next
+to a fresh injection, so a chunk appeared twice from turn 2 (R-027); and with the real RAG provider on the same agent
+`RunAsync` threw `InvalidCastException` serializing the `BsonDocument` in the message's `_rag_result` property (R-047).
+MAF's default store filter only excludes `ChatHistory`-sourced messages, not `AIContextProvider`-sourced ones.
+
+Decision (the user chose option B): `MongoDBRAGContextProvider` returns one `ChatRole.User` message with a
+`TextContent` per chunk, each with its own `CitationAnnotation` whose `RawRepresentation` is the complete
+`MongoDBRAGResult`. Per-chunk id, score and source moved from the message to the content's `AdditionalProperties`;
+the message keeps only `_rag_generated`. `ResultKey` (`_rag_result`) is removed. Trade-off: chunk text is now
+user-role, so it loses the "retrieved data is not instructions" separation the `Tool` role gave; documented in
+`docs/development/rag/dotnet-rag-vector-search.md`.
+
+`MongoDBChatHistoryProvider` defaults `StoreInputRequestMessageFilter` to external-source messages only; a filter set
+in the options replaces the default. This also keeps Memory context out of history.
+
+Tests: RAG context-provider unit tests rewritten for the new shape plus serialization, tagging and per-chunk citation
+tests; three history unit tests (default filter, unserializable injected property, explicit filter replaces default).
+The two skipped end-to-end tests now run, and two new real-database tests run history + RAG and history + Memory + RAG
+on one agent over two turns. With the default filter disabled, all three history end-to-end tests fail.
+
+Verified: full suite 993 tests on each of net8.0, net10.0 and net11.0 plus 129 ingestion tests, 0 skipped, 22 s wall;
+`-p:NetFrameworkTfm=net472` build clean.
+
+Follow-up from three independent reviews of the change (RAG shape, history filter, test coverage; the coverage review
+also ran 11 mutations of the production code, all caught):
+
+- The history fix is scoped to `MongoDBChatHistoryProvider`. Agent Framework's `InMemoryChatHistoryProvider`, which a
+  `ChatClientAgent` creates when none is set, still stores context-provider output and replays it next to a fresh
+  injection from turn 2. Not fixable here; documented, with `InMemoryHistoryInteropTests` pinning the supported
+  `StorageInputRequestMessageFilter` setting.
+- `SerializeMessage` also maps `InvalidCastException`, `NotSupportedException` and `InvalidOperationException` to
+  `MongoDBMappingException`, so R-047's failure mode is a mapped error on the paths the default filter doesn't cover
+  (opt-out filter, direct `SaveMessagesAsync`).
+- `RAGQuickstart` and `MemoryAndRAG` read the per-chunk properties from the text parts (they read the message and
+  printed nothing or `[unknown]`).
+- Docs: the exact default predicate (`External` only; custom source types are dropped too), `ChatMessage.Text` joins
+  chunks with no separator (decided to document it and keep one part per chunk), `TextSearchProvider` emits one
+  formatted string, and in a `ChatClientAgent` run the RAG query only ever sees the current external message.
+  `dotnet-history.md` records the deviation from the spec; CHANGELOG notes both behavior changes.
+- Tests added: unserializable message mapping, direct save bypasses the filter, all-filtered batch, custom source
+  type, null source name, JSON carries no result metadata, in-memory history with the external-only filter, streaming
+  and non-streaming history + RAG, embedded queries never contain chunk text, and both Memory/RAG provider orders.
+
+### L-033 · 2026-12-03 · change · Start an upstream issues list in the review doc (L-032)
+
+`docs/review-feedback.md` gets an "Upstream issues" section with its own IDs (`U-001` onwards) for problems in
+dependencies that we work around or document but can't fix here: the in-memory chat history storing context-provider
+messages (U-001), `ChatMessage.Text` joining text parts with no separator (U-002), and NuGet restore breaking under a
+symlinked path (U-003, needs a minimal repro). None is filed yet. The Google Doc copy doesn't have it.
+
 ### L-034 · 2026-12-03 · change · Fixes from the final whole-branch review (L-029, L-031)
 
 Four independent reviewers read the whole branch (CI and release machinery, the packed artifact and API, claims against
 reality plus security, whole-suite coverage and health). No blockers. Fixed here, on the fundamentals branch because
-that is where each problem was introduced; the coverage and test-double work is split out. IDs L-032 and L-033 are on the
-RAG/history branch, so the log has a gap until the two branches merge.
+that is where each problem was introduced; the coverage and test-double work is split out. L-032 and L-033 are logged on
+the RAG/history branch, which stacks on this one.
 
 SourceLink was broken in every shipped PDB: the explicit `Microsoft.SourceLink.GitHub` reference in
 `Directory.Build.targets` makes the SDK suppress its own built-in SourceLink targets (`SuppressImplicitGitSourceLink`

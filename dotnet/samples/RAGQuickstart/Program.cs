@@ -69,11 +69,12 @@ AIContext context = await contextProvider.InvokingAsync(
         }),
     default);
 Console.WriteLine($"  Instructions: {context.Instructions}");
-foreach (ChatMessage message in context.Messages ?? [])
+// The retrieved chunks arrive as one User message with a text part per chunk.
+foreach (TextContent chunk in (context.Messages ?? []).SelectMany(static message => message.Contents).OfType<TextContent>())
 {
-    if (message.AdditionalProperties?.ContainsKey("_rag_id") is true)
+    if (chunk.AdditionalProperties?.ContainsKey("_rag_id") is true)
     {
-        Console.WriteLine($"  [{message.Role}] {message.Text}");
+        Console.WriteLine($"  [{chunk.AdditionalProperties["_rag_id"]}] {chunk.Text}");
     }
 }
 

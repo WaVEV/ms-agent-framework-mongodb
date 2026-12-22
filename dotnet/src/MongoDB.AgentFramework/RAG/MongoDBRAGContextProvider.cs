@@ -7,16 +7,24 @@ namespace MongoDB.AgentFramework;
 
 /// <summary>
 /// A before-invoke Agent Framework context adapter that composes a <see cref="MongoDBRAGProvider"/> to supply
-/// retrieved chunks as attributed <see cref="ChatRole.Tool"/> context messages.
+/// retrieved chunks as one attributed <see cref="ChatRole.User"/> context message.
 /// </summary>
 /// <remarks>
-/// This adapter is built directly on the public <see cref="AIContextProvider"/> seam rather than composed from
-/// <c>TextSearchProvider</c>: the currently resolved <c>Microsoft.Agents.AI.Abstractions</c> package (1.13.0, the
-/// version this project's dependency range actually locks to, confirmed via <c>project.assets.json</c>) does not
-/// expose a <c>TextSearchProvider</c> type. Per <c>docs/spec/features/rag.md</c>, a dedicated adapter is the
-/// documented fallback when composition is not available against installed APIs, and it preserves the complete
-/// <see cref="MongoDBRAGResult"/> information (score, source, metadata) through its own message-attribution path
-/// instead of reducing results to a narrower shape.
+/// <para>
+/// The message has one <see cref="TextContent"/> per chunk, each with a <see cref="CitationAnnotation"/> for the
+/// chunk's source. The chunk's id, score and source are in the content's
+/// <see cref="AIContent.AdditionalProperties"/>, and the complete <see cref="MongoDBRAGResult"/> is the citation's
+/// <see cref="AIAnnotation.RawRepresentation"/>. Nothing the framework serializes carries a
+/// <see cref="MongoDBRAGResult"/> or BSON value. <see cref="ChatMessage.Text"/> joins the chunk texts without a
+/// separator, so read <see cref="ChatMessage.Contents"/> to get individual chunks.
+/// </para>
+/// <para>
+/// Agent Framework tags the message as coming from an <see cref="AIContextProvider"/>.
+/// <see cref="MongoDBChatHistoryProvider"/> leaves such messages out of stored history by default. Agent
+/// Framework's own <c>InMemoryChatHistoryProvider</c> stores them, which replays retrieved chunks next to a fresh
+/// injection from the second turn on; set its <c>StorageInputRequestMessageFilter</c> to keep only messages whose
+/// <c>GetAgentRequestMessageSourceType()</c> is <c>External</c>.
+/// </para>
 /// </remarks>
 public sealed class MongoDBRAGContextProvider : AIContextProvider
 {
@@ -27,13 +35,6 @@ public sealed class MongoDBRAGContextProvider : AIContextProvider
     /// subsequent turn, a self-retrieval feedback loop.
     /// </summary>
     internal const string GeneratedTagKey = "_rag_generated";
-
-    /// <summary>
-    /// The <see cref="ChatMessage.AdditionalProperties"/> key carrying the complete, immutable
-    /// <see cref="MongoDBRAGResult"/> the message was generated from, so advanced callers can recover metadata and
-    /// the raw document without a narrower, lossy representation.
-    /// </summary>
-    internal const string ResultKey = "_rag_result";
 
     private readonly MongoDBRAGProvider _provider;
     private readonly MongoDBRAGContextProviderOptions _options;
@@ -96,7 +97,7 @@ public sealed class MongoDBRAGContextProvider : AIContextProvider
             return new AIContext
             {
                 Instructions = _options.Instructions,
-                Messages = results.Select(MapContextMessage),
+                Messages = [MapContextMessage(results)],
             };
         }
         catch (OperationCanceledException)
@@ -120,34 +121,35 @@ public sealed class MongoDBRAGContextProvider : AIContextProvider
         }
     }
 
-    private static ChatMessage MapContextMessage(MongoDBRAGResult result)
+    private static ChatMessage MapContextMessage(IReadOnlyList<MongoDBRAGResult> results)
     {
-        // Match TextSearchProvider's citation/context formatting semantics using the framework's standard
-        // Microsoft.Extensions.AI.CitationAnnotation (TextSearchProvider itself is not composable against the
-        // installed Microsoft.Agents.AI.Abstractions 1.13.0 package -- see the class remarks), so source
-        // name/link are visible to the model through the same annotation shape a composed adapter would produce,
-        // per rag.md 364-373.
+        List<AIContent> contents = [.. results.Select(MapContent)];
+        return new ChatMessage(ChatRole.User, contents)
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { [GeneratedTagKey] = true },
+        };
+    }
+
+    private static TextContent MapContent(MongoDBRAGResult result)
+    {
+        // Source name and link travel as the standard citation annotation. The complete result stays reachable as
+        // the citation's RawRepresentation, which serializers ignore.
         var citation = new CitationAnnotation
         {
             Title = result.SourceName,
             Url = TryCreateAbsoluteUri(result.SourceUrl),
-            // TextSearchResult has no first-class score/metadata property; rag.md 369-372 requires the complete
-            // MongoDBRAGResult (score, metadata, ID, raw BSON) to remain reachable from the adapter's own
-            // result/context path instead of being reduced to the narrower citation shape.
             RawRepresentation = result,
         };
-        var content = new TextContent(result.Text) { Annotations = [citation] };
 
-        return new ChatMessage(ChatRole.Tool, [content])
+        return new TextContent(result.Text)
         {
+            Annotations = [citation],
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
                 ["_rag_id"] = result.Id,
                 ["_rag_score"] = result.Score,
                 ["_rag_source_name"] = result.SourceName,
                 ["_rag_source_url"] = result.SourceUrl,
-                [ResultKey] = result,
-                [GeneratedTagKey] = true,
             },
         };
     }

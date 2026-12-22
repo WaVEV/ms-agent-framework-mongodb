@@ -137,6 +137,11 @@ IReadOnlyList<ChatMessage> messages =
     await history.GetMessagesAsync("session-123");
 ```
 
+By default the provider stores only messages whose source type is `External`: messages injected by context
+providers (RAG chunks, recalled memories), messages replayed from history and messages with a custom source type are
+left out. Set `StoreInputRequestMessageFilter` to change that. Agent Framework's own `InMemoryChatHistoryProvider`
+stores injected context, so with it set `StorageInputRequestMessageFilter` to keep only `External` messages.
+
 `EnsureIndexesAsync` is the only mutating provisioning operation. Runtime history
 does not use MongoDB Search or the Memory collection. `ClearMessagesAsync` rejects
 any session other than the configured authorization scope. Unknown stored versions
@@ -431,7 +436,7 @@ completely translatable into a `$vectorSearch` match filter or a `$search` compo
 
 `MongoDBRAGProvider` executes live `VectorAnn`/`VectorEnn`/`FullText`/`HybridRrf` retrieval through `SearchAsync`,
 and `MongoDBRAGContextProvider` composes it as a before-invoke `AIContextProvider` that supplies retrieved chunks as
-attributed `ChatRole.Tool` context messages. `HybridRrf` uses MongoDB's native `$rankFusion` stage to combine a
+one `ChatRole.User` context message with a text part and a citation per chunk. `HybridRrf` uses MongoDB's native `$rankFusion` stage to combine a
 Vector Search ANN input and a Search text input (weighted reciprocal-rank fusion) and requires **both** an
 embedding generator/dimensions and Search index/field configuration; `ValidateHybridSearchCapabilityAsync` is an
 opt-in seam validating MongoDB 8.0+ and both indexes without ever being called implicitly by `SearchAsync`.
