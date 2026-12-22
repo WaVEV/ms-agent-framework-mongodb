@@ -22,7 +22,7 @@ says otherwise.
 | [0005](0005-fix-resource-ownership-at-construction.md) | Fix resource ownership at construction | Proposed |
 | [0006](0006-make-index-provisioning-explicit.md) | Make index provisioning explicit | Proposed |
 | [0007](0007-use-typed-filters-and-native-search-pipelines.md) | Use typed filters and native search pipelines | Proposed |
-| [0008](0008-store-versioned-exact-history-with-atomic-ordering.md) | Store versioned exact history with atomic ordering | Proposed |
+| [0008](0008-store-versioned-exact-history-with-atomic-ordering.md) | Store versioned exact history with atomic ordering | Proposed (revised for .NET by R-029, L-035; stands for Python) |
 | [0009](0009-enforce-behavioral-not-physical-parity.md) | Enforce behavioral rather than physical parity | Proposed |
 | [0010](0010-fail-open-only-at-agent-adapter-boundaries.md) | Fail open only at agent adapter boundaries | Proposed |
 | [0011](0011-release-features-through-staged-quality-gates.md) | Release features through staged quality gates | Proposed (superseded for .NET by the Evergreen pipeline, L-019; stands for Python) |

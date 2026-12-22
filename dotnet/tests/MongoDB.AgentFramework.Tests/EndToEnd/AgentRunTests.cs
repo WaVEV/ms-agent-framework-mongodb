@@ -80,6 +80,81 @@ public sealed class AgentRunTests : IAsyncLifetime
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "integration-history")]
+    public async Task ToolCallAndResultReplayExactlyOnTheNextRun()
+    {
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(ToolCallAndResultReplayExactlyOnTheNextRun));
+        IMongoCollection<BsonDocument> collection =
+            _client.GetDatabase(_databaseName).GetCollection<BsonDocument>("chat_history");
+        await using var history = new MongoDBChatHistoryProvider(
+            collection,
+            new MongoDBChatHistoryProviderOptions
+            {
+                ApplicationId = "end-to-end",
+                AgentId = "history-agent",
+                SessionId = "session-tools",
+            });
+        await history.EnsureIndexesAsync();
+
+        // Numbers the old BsonDocument.Parse path changed or rejected, carried in a tool call and its result.
+        var call = new FunctionCallContent(
+            "call-1",
+            "lookup",
+            new Dictionary<string, object?> { ["id"] = 9007199254740993L, ["price"] = 1.50m, ["limit"] = ulong.MaxValue });
+        var result = new FunctionResultContent(
+            "call-1",
+            new Dictionary<string, object?> { ["total"] = 12345678901234567890.123456789m, ["delta"] = -0.0 });
+        var script = new ChatResponse(
+        [
+            new ChatMessage(ChatRole.Assistant, [call]),
+            new ChatMessage(ChatRole.Tool, [result]),
+            new ChatMessage(ChatRole.Assistant, "done"),
+        ]);
+        var chatClient = new ScriptedChatClient(script, new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
+        var agent = new ChatClientAgent(chatClient, new ChatClientAgentOptions { ChatHistoryProvider = history });
+        AgentSession session = await agent.CreateSessionAsync();
+
+        await agent.RunAsync("look it up", session);
+        await agent.RunAsync("again", session);
+
+        // Two requests, one per run, and the replayed content must be new instances read back from storage rather
+        // than the scripted objects themselves (a function-invoking client could call the inner client twice in run 1).
+        Assert.Equal(2, chatClient.Requests.Count);
+        IReadOnlyList<ChatMessage> replayed = chatClient.Requests[1];
+        FunctionCallContent replayedCall = Assert.IsType<FunctionCallContent>(
+            Assert.Single(Assert.Single(replayed, m => m.Contents.OfType<FunctionCallContent>().Any()).Contents));
+        FunctionResultContent replayedResult = Assert.IsType<FunctionResultContent>(
+            Assert.Single(Assert.Single(replayed, m => m.Contents.OfType<FunctionResultContent>().Any()).Contents));
+        Assert.NotSame(call, replayedCall);
+        Assert.NotSame(result, replayedResult);
+        Assert.Equal(call.CallId, replayedCall.CallId);
+        Assert.Equal(result.CallId, replayedResult.CallId);
+        Assert.Equal(Json(call), Json(replayedCall));
+        Assert.Equal(Json(result), Json(replayedResult));
+        Assert.True(
+            IndexOfContent<FunctionCallContent>(replayed) < IndexOfContent<FunctionResultContent>(replayed),
+            "The call must come before its result. Actual request: " + Describe(replayed));
+    }
+
+    private static string Json(AIContent content) =>
+        System.Text.Json.JsonSerializer.Serialize(content, AgentAbstractionsJsonUtilities.DefaultOptions);
+
+    private static int IndexOfContent<T>(IReadOnlyList<ChatMessage> messages)
+        where T : AIContent
+    {
+        for (int i = 0; i < messages.Count; i++)
+        {
+            if (messages[i].Contents.OfType<T>().Any())
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task RagContextReachesTheModelAsUserContent()
     {
         (MongoDBRAGProvider ragProvider, string retrievedText, _) =

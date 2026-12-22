@@ -84,6 +84,11 @@ establish a public API compatibility baseline in the SemVer sense -- see
   chunk. `MongoDBChatHistoryProvider` stores only `External` request messages by
   default, so injected context (RAG, Memory) is neither stored nor replayed; set
   `StoreInputRequestMessageFilter` to store more.
+- `MongoDBChatHistoryProvider` stores each message as the serializer's exact JSON bytes (BSON Binary, schema version 3)
+  instead of a parsed BSON document, so numbers and text read back exactly (large `ulong` and `decimal` values used to
+  throw, and `1.50`, `-0.0` and `double.Epsilon` came back respelled). Schema version 2 documents are rejected when read:
+  clear the session with `ClearMessagesAsync`. Stop old writers before upgrading; a build that reads schema 2 cannot read
+  what this one wrote.
 
 ### Removed
 

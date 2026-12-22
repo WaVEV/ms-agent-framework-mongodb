@@ -145,9 +145,14 @@ stores injected context, so with it set `StorageInputRequestMessageFilter` to ke
 `EnsureIndexesAsync` is the only mutating provisioning operation. Runtime history
 does not use MongoDB Search or the Memory collection. `ClearMessagesAsync` rejects
 any session other than the configured authorization scope. Unknown stored versions
-fail with migration guidance. History schema version 2 adds canonical scope
-discrimination and is a breaking authorization-boundary change; version 1
-collections require migration before replay or index provisioning.
+fail with migration guidance. History schema version 3 stores each message as the
+serializer's exact JSON bytes (BSON Binary), so numbers read back exactly; version 2
+added canonical scope discrimination. Version 2 documents are rejected when they are
+read (a session whose latest window holds one fails to load): clear the session with
+`ClearMessagesAsync`, or convert it by deserializing and re-serializing each message.
+Version 1 documents have no scope discriminator, so a scoped provider never matches
+them. Stop every older writer before upgrading: a build that reads version 2 cannot
+read what this one writes, and rolling back means clearing the sessions this build wrote.
 
 **Server-side (service-managed) history.** A `ChatHistoryProvider` keeps history
 *client-side*, in MongoDB. Some chat clients keep history on the *service* instead
@@ -180,7 +185,8 @@ dotnet run --project samples\HistoryQuickstart\HistoryQuickstart.csproj
 Optional variables are `MONGODB_HISTORY_COLLECTION`,
 `MONGODB_HISTORY_APPLICATION_ID`, `MONGODB_HISTORY_AGENT_ID`, and
 `MONGODB_HISTORY_SESSION_ID`. Set `MONGODB_HISTORY_CLEAR=true` only when the
-sample's authorized session should be removed. See the
+sample's authorized session should be removed. If the session was written by an older
+build, use a new `MONGODB_HISTORY_SESSION_ID`: the sample reads before it clears. See the
 [.NET Chat History developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/history/dotnet-history.md).
 
 ## Session Store

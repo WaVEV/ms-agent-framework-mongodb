@@ -158,6 +158,44 @@ public sealed class MongoDBChatHistoryProviderTelemetryTests
     }
 
     [Fact]
+    public async Task SaveMessagesAsync_WithAnUnserializableValue_ClassifiesMappingAndWritesNothing()
+    {
+        var state = new HistoryCollectionState();
+        using var activities = new ActivityCapture(MongoDBTelemetry.ActivitySourceName);
+        using var scope = new TelemetryTestScope();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        var message = new ChatMessage(ChatRole.User, "hello")
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["p"] = double.NaN },
+        };
+
+        await Assert.ThrowsAsync<MongoDBMappingException>(() => provider.SaveMessagesAsync("session", [message]));
+
+        Activity activity = Assert.Single(activities.StoppedUnder(scope));
+        Assert.Equal(MongoDBTelemetryOutcome.Failed, activity.GetTagItem("outcome"));
+        Assert.Equal("mapping", activity.GetTagItem("error_category"));
+        Assert.Equal(0, state.OperationCount);
+    }
+
+    [Fact]
+    public async Task GetMessagesAsync_WithACorruptStoredPayload_ClassifiesMapping()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        await provider.SaveMessagesAsync("session", [new ChatMessage(ChatRole.User, "hello") { MessageId = "m" }]);
+        state.Documents.Single(document => document["_kind"] == "message")["message"] =
+            new BsonBinaryData("{"u8.ToArray(), BsonBinarySubType.Binary);
+        using var activities = new ActivityCapture(MongoDBTelemetry.ActivitySourceName);
+        using var scope = new TelemetryTestScope();
+
+        await Assert.ThrowsAsync<MongoDBMappingException>(() => provider.GetMessagesAsync("session"));
+
+        Activity activity = Assert.Single(activities.StoppedUnder(scope));
+        Assert.Equal(MongoDBTelemetryOutcome.Failed, activity.GetTagItem("outcome"));
+        Assert.Equal("mapping", activity.GetTagItem("error_category"));
+    }
+
+    [Fact]
     public async Task GetMessagesAsync_WhenCanceled_RecordsCancelledOutcomeDistinctFromFailed()
     {
         var state = new HistoryCollectionState();

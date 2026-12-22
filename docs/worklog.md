@@ -694,6 +694,68 @@ Verified on macOS: `-p:NetFrameworkTfm=net472` build 0 warnings; full suite on n
 ingestion tests all pass (the two R-026/R-027 skips still exist on this branch); `TEST_SUITE=unit bash
 dotnet/evergreen/run-tests.sh` exits 0; the four workflows parse; the shell scripts pass `bash -n`.
 
+### L-035 · 2026-12-03 · decision · Chat History stores exact JSON bytes, schema version 3 (R-029)
+
+Messages were stored by parsing the serializer's JSON into a `BsonDocument`, which retypes numbers by heuristic and so
+isn't exact. Decided: store the serializer's UTF-8 bytes as BSON Binary, as the session and checkpoint stores already do.
+Nothing queries inside the payload, so it needn't be structured. `schema_version` becomes 3 and version 1 and 2 documents
+are rejected with a migration error, not read or migrated, because the package is unreleased. Revises ADR 0008. The
+test-double fidelity work was split off to its own slice.
+
+### L-036 · 2026-12-03 · change · Chat History exact-bytes storage (L-035, R-029)
+
+`SerializeMessage` and `DeserializeMessage` use `SerializeToUtf8Bytes` / `Deserialize<ChatMessage>(bytes)`; the batch
+fingerprint hashes the payload bytes (Base64). `SchemaVersion` is 3 (`PublicAPI.Unshipped.txt` updated). The shared
+`history_contract.json` fixture still says schema 2 because it belongs to Python; the .NET contract test no longer
+asserts the schema version against it. New tests: exact read-back of numbers and text (unit and real Atlas Local),
+stored bytes equal the serializer's, v2 and non-Binary payloads rejected, retry with equal separate instances converges.
+
+What the old path did, found by probing each value on its own: `ulong.MaxValue` and `decimal.MaxValue` threw a raw
+`OverflowException` from `BsonDocument.Parse` (not a `MongoDBMappingException`, so the whole save failed); `1.50m` came
+back `1.5`, `-0.0` came back `0`, `double.Epsilon` and `1e300` came back respelled, and 28-digit decimals collapsed to
+doubles. `long` values beyond 2^53, `long.MinValue`, `1.0m` and `0.1 + 0.2` survived, so the review's "large integers"
+only applies beyond `long`.
+
+Final review (fresh reviewer) found three Important issues, all fixed with tests that failed first: a corrupt stored
+payload (for example a `data:` URI content with a bad URI) escaped as a raw `UriFormatException` because
+`FormatException` was dropped from the read catch; NaN or infinity in a message escaped as a raw `ArgumentException`
+on save (older than this change); and the developer guide and README still described schema 2. Both catch filters now map
+`JsonException`, `FormatException`, `ArgumentException`, `NotSupportedException` and `InvalidOperationException`. Known and
+left: a write that collides with a v2 document of the same explicit message id reports a generic duplicate-identity
+`MongoDBPersistenceException`, not a version message; and "equal" messages whose `AdditionalProperties` were built in a
+different order serialize to different bytes, as they did before.
+
+Coverage review (three fresh reviewers: unit gaps by mutation sweep, real-Atlas gaps, adversarial correctness) added tests
+for the pre-insert duplicate check, fingerprint covering the exact bytes (including `1.50m` against `1.5m`), explicit-id
+retry from a new instance, v2 documents and reservations, a JSON `null` / truncated / non-object / invalid-UTF-8 payload,
+unserializable values writing nothing, one-value-per-case read-back, mapping telemetry, and on real Atlas: stored bytes and
+subtype, latest-N window, partial-write retry by a new instance, v2 documents in a real collection and clearing them,
+corrupt payloads, and a message near the 16 MB limit. The reviewers also found two older product bugs, confirmed on real
+Atlas and not fixed here (tests for them would fail, so they are not landed): two concurrent first writers to a new session
+often fail with E11000 on the sequence-counter upsert, and a message over 16 MB throws a raw `FormatException` after the
+counter and reservation were written.
+The two older bugs are logged as R-048 and R-049 in the review doc, and replacing the hand-written test doubles with real-server
+tests is tracked as R-050.
+Second review round (regressions, consequences, test risks): a null element in a direct batch now fails with
+`MongoDBMappingException` as before, not a raw `NullReferenceException` (test first); the E2E tool-call test also asserts
+two requests and that the replayed content is new instances; theory switches throw on an unknown case; duplicate and
+reservation tests assert the message, not only the type. Found and recorded, not fixed: exact bytes store escaped text, so
+escape-heavy messages (emoji, quotes) reach the 16 MB limit sooner than before (added to R-049); duplicate checks now depend
+on exact bytes, so nodes on different serializer versions can disagree during a rolling upgrade.
+Third-round doc fixes: ADR 0008's revision is scoped to .NET (banner, section title, index row) because Python stays on schema 2;
+CHANGELOG entry; version 1 documents are skipped, not rejected (no scope discriminator), so the docs and the error text now say
+only version 2 is rejected, and that a migration must deserialize and re-serialize (a naive JSON conversion gives bytes the
+duplicate check rejects); mixed-version and rollback behavior documented. Known and left: the sequence counter of an upgraded
+session keeps `schema_version` 2 (it is never checked); the shared fixture's `schema_version` is now checked by neither language.
+Known and left: the unsupported-version message was reworded to say only version 3 is readable; `RetryStateVersion` is
+unchanged, so retry entries keyed by old fingerprints in a persisted session are never matched or pruned.
+
+Verified: new tests failed first on the old code (the retry test too, because of the overflow); the whole History,
+EndToEnd, telemetry and API tests pass on net11.0 including the real Atlas Local test; mutation check (bytes pushed
+back through `BsonDocument.Parse`) fails the exact read-back tests on both the double and Atlas Local; full
+`dotnet test MongoDB.AgentFramework.slnx` passes on net8.0, net10.0 and net11.0; `-p:NetFrameworkTfm=net472` builds with
+0 warnings. Not verified: the `net472` tests (can't run on macOS) and CI.
+
 ### L-048 · 2026-12-10 · change · Raise the `System.Text.Json` floor to 10.0.16 (GHSA-jhxf-6qff-p2jg)
 
 - **Why:** the advisory (high, denial of service, published 2026-12-10) covers `System.Text.Json` 10.0.13, so NuGetAudit failed restore (NU1903)

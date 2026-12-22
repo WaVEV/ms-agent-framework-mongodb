@@ -71,7 +71,7 @@ public sealed class MongoDBChatHistoryBehaviorTests
         {
             Assert.Equal(MongoDBChatHistoryProvider.SchemaVersion, document["schema_version"]);
             Assert.Equal(1, document["framework_version"]);
-            Assert.IsType<BsonDocument>(document["message"]);
+            Assert.IsType<BsonBinaryData>(document["message"]);
         });
     }
 
@@ -526,7 +526,9 @@ public sealed class MongoDBChatHistoryBehaviorTests
         state.InsertHandler = (document, _) =>
         {
             BsonDocument incompatible = document.DeepClone().AsBsonDocument;
-            incompatible["message"].AsBsonDocument["role"] = "assistant";
+            incompatible["message"] = new BsonBinaryData(
+                System.Text.Encoding.UTF8.GetBytes("""{"role":"assistant"}"""),
+                BsonBinarySubType.Binary);
             state.Documents.Add(incompatible);
             return Task.FromException(DuplicateKeyException());
         };
@@ -697,6 +699,130 @@ public sealed class MongoDBChatHistoryBehaviorTests
 
         Assert.Contains("breaking", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("migration", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task LosslessFixturesReadBackExactly()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        ChatMessage[] messages = LosslessMessageFixtures.Create();
+
+        await provider.SaveMessagesAsync("session", messages);
+        IReadOnlyList<ChatMessage> restored = await provider.GetMessagesAsync("session");
+
+        LosslessMessageFixtures.AssertExact(messages, restored);
+    }
+
+    [Theory]
+    [InlineData("ulong-max")]
+    [InlineData("decimal-max")]
+    [InlineData("decimal-trailing-zero")]
+    [InlineData("decimal-28-digits")]
+    [InlineData("decimal-tiny")]
+    [InlineData("negative-zero")]
+    [InlineData("double-epsilon")]
+    [InlineData("double-1e300")]
+    [InlineData("long-beyond-double")]
+    [InlineData("long-min")]
+    [InlineData("nested-decimals")]
+    [InlineData("emoji-and-nul")]
+    public async Task EachNumberAndTextShapeReadsBackExactlyOnItsOwn(string shape)
+    {
+        // One value per case, so a regression in one shape names itself instead of hiding in a combined failure.
+        object? value = shape switch
+        {
+            "ulong-max" => ulong.MaxValue,
+            "decimal-max" => decimal.MaxValue,
+            "decimal-trailing-zero" => 1.50m,
+            "decimal-28-digits" => 12345678901234567890.123456789m,
+            "decimal-tiny" => 0.0000000000000000000000000001m,
+            "negative-zero" => -0.0,
+            "double-epsilon" => double.Epsilon,
+            "double-1e300" => 1e300,
+            "long-beyond-double" => 9007199254740993L,
+            "long-min" => long.MinValue,
+            "nested-decimals" => new Dictionary<string, object?> { ["l"] = new object?[] { 2.0m, 3.10m } },
+            "emoji-and-nul" => "héllo 🌍 😀 \u0000 \t\n\"\\",
+            _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, null),
+        };
+        var message = new ChatMessage(ChatRole.User, "x")
+        {
+            MessageId = "m",
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["v"] = value },
+        };
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await provider.SaveMessagesAsync("session", [message]);
+
+        LosslessMessageFixtures.AssertExact([message], await provider.GetMessagesAsync("session"));
+    }
+
+    [Fact]
+    public async Task StoredPayloadIsTheExactSerializerBytes()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        ChatMessage[] messages = LosslessMessageFixtures.Create();
+
+        await provider.SaveMessagesAsync("session", messages);
+
+        Dictionary<string, BsonValue> stored = MessageDocuments(state)
+            .ToDictionary(d => d["stable_message_id"].AsString, d => d["message"]);
+        foreach (ChatMessage message in messages)
+        {
+            BsonBinaryData payload = Assert.IsType<BsonBinaryData>(stored[message.MessageId!]);
+            Assert.Equal(BsonBinarySubType.Binary, payload.SubType);
+            Assert.Equal(LosslessMessageFixtures.ExpectedBytes(message), payload.Bytes);
+        }
+    }
+
+    [Fact]
+    public async Task RetryWithSeparateEqualMessageInstancesConverges()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await provider.SaveMessagesAsync("session", LosslessMessageFixtures.Create());
+        await provider.SaveMessagesAsync("session", LosslessMessageFixtures.Create());
+
+        Assert.Equal(LosslessMessageFixtures.Create().Length, MessageDocuments(state).Count);
+    }
+
+    [Fact]
+    public async Task VersionTwoDocumentsAreRejectedWithBreakingMigrationGuidance()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        await provider.SaveMessagesAsync(
+            "session",
+            [new ChatMessage(ChatRole.User, "legacy") { MessageId = "legacy" }]);
+        BsonDocument stored = MessageDocuments(state).Single();
+        stored["schema_version"] = 2;
+        stored["message"] = BsonDocument.Parse("""{"role":"user","contents":[{"$type":"text","text":"legacy"}]}""");
+
+        MongoDBMappingException exception = await Assert.ThrowsAsync<MongoDBMappingException>(
+            () => provider.GetMessagesAsync("session"));
+
+        Assert.Contains("Versions 1 and 2", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("migration", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task NonBinaryPayloadInAVersionThreeDocumentIsRejected()
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        await provider.SaveMessagesAsync(
+            "session",
+            [new ChatMessage(ChatRole.User, "text") { MessageId = "m-1" }]);
+        MessageDocuments(state).Single()["message"] = BsonDocument.Parse("""{"role":"user"}""");
+
+        MongoDBMappingException exception = await Assert.ThrowsAsync<MongoDBMappingException>(
+            () => provider.GetMessagesAsync("session"));
+
+        Assert.Contains("invalid", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -898,6 +1024,45 @@ public sealed class MongoDBChatHistoryBehaviorTests
                 new ChatHistoryProvider.InvokedContext(new StubAgent(), new TestSession(), [unserializable], []),
                 default));
         Assert.Empty(MessageDocuments(state));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task NonFiniteNumbersFailWithAMappingException(double value)
+    {
+        // System.Text.Json refuses NaN and infinity with an ArgumentException, which must not escape raw.
+        var message = new ChatMessage(ChatRole.User, "question")
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["p"] = value },
+        };
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+
+        await Assert.ThrowsAsync<MongoDBMappingException>(
+            () => provider.SaveMessagesAsync("session", [message]));
+
+        Assert.Empty(MessageDocuments(state));
+        Assert.Equal(0, state.OperationCount);
+    }
+
+    [Theory]
+    [InlineData("""{"role":"user","contents":[{"$type":"data","uri":"data:bad"}]}""")]
+    [InlineData("""{"role":"user","contents":[{"$type":"functionCall"}]}""")]
+    [InlineData("""{"role":"","contents":[]}""")]
+    public async Task CorruptStoredPayloadFailsWithAMappingException(string json)
+    {
+        var state = new HistoryCollectionState();
+        MongoDBChatHistoryProvider provider = CreateProvider(state);
+        await provider.SaveMessagesAsync(
+            "session",
+            [new ChatMessage(ChatRole.User, "text") { MessageId = "m-1" }]);
+        MessageDocuments(state).Single()["message"] = new BsonBinaryData(
+            System.Text.Encoding.UTF8.GetBytes(json),
+            BsonBinarySubType.Binary);
+
+        await Assert.ThrowsAsync<MongoDBMappingException>(
+            () => provider.GetMessagesAsync("session"));
     }
 
     [Fact]

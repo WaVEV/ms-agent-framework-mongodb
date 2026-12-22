@@ -41,20 +41,32 @@ Direct storage (`SaveMessagesAsync`) is not filtered. Direct storage and lifecyc
 storage use the same exact serialization and authorization path, and a message
 that cannot be serialized fails with `MongoDBMappingException`.
 
-Every message document contains `_kind: "message"`, `schema_version: 2`,
+Every message document contains `_kind: "message"`, `schema_version: 3`,
 `framework_version: 1`, the complete canonical scope, an atomic sequence,
 stable storage identity, optional framework message identity, role, UTC timestamps,
-and a structured `message` payload. The canonical scope stores a versioned
+and a `message` payload that is the serializer's exact UTF-8 JSON as BSON Binary (L-035). The canonical scope stores a versioned
 `scope_discriminator`, every scope dimension, explicit BSON nulls for absent
 `tenant_id` and `user_id`, and `session_id`. Therefore a tenantless provider cannot
 match a tenant-scoped document or a legacy document that omitted dimensions.
 `System.Text.Json` uses
 `AgentAbstractionsJsonUtilities.DefaultOptions`, the public Agent Framework JSON
 configuration for `ChatMessage` polymorphism and additional properties. BSON is
-only the envelope representation; no text flattening or Memory document is used.
+only the envelope representation, and the payload is opaque bytes, so numbers and text read back exactly (what the
+serializer writes is what is stored; a lone UTF-16 surrogate is written as U+FFFD by `System.Text.Json` itself) and
+cannot be queried; no text flattening or Memory document is used. The bytes are the serializer's, so they can differ
+between `System.Text.Json` versions and targets for the same value (`net472` spells `0.1` as `0.10000000000000001`, and
+older versions escape some newer Unicode characters): a fleet that mixes them and re-saves an explicit-`MessageId`
+message across the two sees a duplicate-identity conflict. Escaped text also takes more room than the old BSON strings
+(an emoji is 12 bytes, not 4), so escape-heavy messages reach the 16 MB document limit sooner (R-049).
 Unknown envelope or framework versions raise `MongoDBMappingException` with
-migration guidance. Schema version 2 is a breaking authorization-boundary change;
-version 1 data must be migrated rather than replayed in place.
+migration guidance. Schema version 2 was a breaking authorization-boundary change and
+version 3 changed the payload to exact bytes; version 2 documents are rejected when read, not replayed in place, and
+version 1 documents have no scope discriminator, so a scoped provider never matches them. Stop every older writer before
+upgrading: both versions can write to the same session, after which neither can read it, and the old build reports a
+misleading version message. Rolling back means clearing the sessions the new build wrote.
+Writes are not blocked: a session whose latest window holds a version 2 document fails to load until it is cleared
+(`ClearMessagesAsync` removes the old messages, counter and reservations), and older version 2 documents outside the
+window are silently skipped.
 
 ### Client-side versus service-managed history
 
@@ -102,7 +114,7 @@ Representative message:
 ```json
 {
   "_kind": "message",
-  "schema_version": 2,
+  "schema_version": 3,
   "framework_version": 1,
   "scope_discriminator": "canonical SHA-256 discriminator",
   "tenant_id": null,
@@ -115,7 +127,7 @@ Representative message:
   "message_id": "message-42",
   "created_at": "UTC BSON date",
   "expires_at": "optional UTC BSON date",
-  "message": { "role": "assistant", "contents": [] }
+  "message": "BSON Binary: UTF-8 JSON of the ChatMessage, e.g. {\"role\":\"assistant\",\"contents\":[]}"
 }
 ```
 

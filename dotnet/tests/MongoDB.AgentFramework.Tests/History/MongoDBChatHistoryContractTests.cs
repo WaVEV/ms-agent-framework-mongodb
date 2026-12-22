@@ -13,7 +13,8 @@ public sealed class MongoDBChatHistoryContractTests
                 Path.Combine(AppContext.BaseDirectory, "Fixtures", "history_contract.json")));
         JsonElement root = fixture.RootElement;
         JsonElement scope = root.GetProperty("scope");
-        Assert.Equal(MongoDBChatHistoryProvider.SchemaVersion, root.GetProperty("schema_version").GetInt32());
+        // The fixture is shared with Python, whose schema_version stays 2. The .NET schema is 3 (exact JSON
+        // bytes, L-036), so only the scope, ordering and retry expectations are shared, not the schema version.
         Assert.Equal(
             MongoDBChatHistoryProvider.FrameworkSerializationVersion,
             root.GetProperty("framework_version").GetInt32());

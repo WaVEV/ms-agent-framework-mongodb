@@ -74,6 +74,9 @@ Optional: a line or two, only if the title isn't enough.
 | [R-045](#r-045-derive-the-session-store-from-agentsessionstore) | Derive the session store from AgentSessionStore | major |
 | [R-046](#r-046-package-cannot-be-used-with-current-maf) | Package cannot be used with current MAF | blocker |
 | [R-047](#r-047-chat-history-crashes-when-the-rag-provider-is-on-the-same-agent) | Chat History crashes when the RAG provider is on the same agent | blocker |
+| [R-048](#r-048-concurrent-first-writers-to-a-new-chat-history-session-fail) | Concurrent first writers to a new Chat History session fail | major |
+| [R-049](#r-049-oversized-chat-history-message-throws-a-raw-formatexception) | Oversized Chat History message throws a raw FormatException | minor |
+| [R-050](#r-050-hand-written-test-doubles-hide-server-behavior) | Hand-written test doubles hide server behavior | major |
 | [R-056](#r-056-wall-clock-deadline-tests-are-flaky) | Wall-clock deadline tests are flaky | minor |
 
 ## Cross-cutting
@@ -240,6 +243,24 @@ About 2N+4 sequential round trips per save. Reservation documents left by a cras
 `StoreChatHistoryAsync` serializes the RAG message's attached `MongoDBRAGResult` (a `BsonDocument`) with
 System.Text.Json, which throws `InvalidCastException`. Found by the end-to-end tests on `dotnet-fundamentals`.
 
+### R-048: Concurrent first writers to a new Chat History session fail
+
+**Severity:** major
+
+The sequence counter is created by an upsert whose filter includes `_kind` and the scope fields, so a concurrent duplicate-key
+upsert isn't retried by the server and isn't caught. Two writers to a new session often fail with `MongoDBPersistenceException`
+wrapping E11000 (4 of 25 rounds had both succeed on Atlas Local). The test double serializes `findAndModify`, so it can't show it.
+
+### R-049: Oversized Chat History message throws a raw FormatException
+
+**Severity:** minor
+
+A message over 16 MB fails with `System.FormatException` ("larger than MaxDocumentSize"), not a `MongoDB*` exception, after the
+sequence counter and a reservation document were already written. A message just under the limit works.
+Since R-029 the stored size is the escaped JSON text, so escape-heavy content hits the limit sooner: emoji and other non-BMP
+characters take 12 bytes instead of 4, and `"`, `\` and control characters 2 instead of 1 (1.5M emoji now fail; they saved before).
+A pre-insert size check that throws a `MongoDB*` exception would fix both.
+
 ## RAG (vector, full-text, hybrid)
 
 ### R-026: RAG injects results as Tool-role messages
@@ -357,6 +378,15 @@ PackageReferences flow through ProjectReference, so the stated reason for it is 
 **Severity:** major
 
 Nothing drives a `ChatClientAgent` with these providers, which is why R-026 and R-027 went unnoticed.
+
+### R-050: Hand-written test doubles hide server behavior
+
+**Severity:** major
+
+Most coverage runs against `DispatchProxy` doubles that imitate MongoDB, and they miss real behavior (concurrent upserts, the
+document size limit, BSON encoding, real duplicate-key errors), so bugs like R-048 and R-049 passed. Move the behavior tests to
+Atlas Local, keep a thin fault-injecting wrapper over a real collection for failures, and shrink the doubles to call counts and
+timing. Needs a design pass first; tracked with the test-double fidelity slice.
 
 ## Build, CI and release
 
