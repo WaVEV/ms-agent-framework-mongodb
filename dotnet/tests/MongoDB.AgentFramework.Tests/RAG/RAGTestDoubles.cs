@@ -63,7 +63,7 @@ internal sealed class RecordingEmbeddingGenerator :
     }
 }
 
-internal sealed class RAGCollectionState
+public sealed class RAGCollectionState
 {
     /// <summary>Guards <see cref="SearchIndexes"/> mutation so concurrent Ensure calls race deterministically.</summary>
     public object SearchIndexLock { get; } = new();
@@ -113,15 +113,9 @@ internal sealed class RAGCollectionState
     public Exception? RunCommandException { get; set; }
 
     public int RunCommandCallCount { get; set; }
-
-    /// <summary>Records each <c>CreateCollectionAsync</c> call, proving a bounded once-per-instance ensure.</summary>
-    public int CreateCollectionCallCount { get; set; }
-
-    /// <summary>When set, <c>CreateCollectionAsync</c> fails with this exception.</summary>
-    public Exception? CreateCollectionException { get; set; }
 }
 
-internal class RAGCollectionProxy : DispatchProxy
+public class RAGCollectionProxy : DispatchProxy
 {
     public RAGCollectionState State { get; set; } = null!;
 
@@ -136,11 +130,6 @@ internal class RAGCollectionProxy : DispatchProxy
         if (method == "get_Settings")
         {
             return new MongoCollectionSettings();
-        }
-
-        if (method == "get_CollectionNamespace")
-        {
-            return new CollectionNamespace("test", "rag_chunks");
         }
 
         if (method == "get_SearchIndexes")
@@ -197,7 +186,7 @@ internal class RAGCollectionProxy : DispatchProxy
 /// check (<c>buildInfo</c>). <see cref="RAGCollectionState.RunCommandCallCount"/> proves whether a bounded cache
 /// avoided a repeated round trip.
 /// </summary>
-internal class RAGDatabaseProxy : DispatchProxy
+public class RAGDatabaseProxy : DispatchProxy
 {
     public RAGCollectionState State { get; set; } = null!;
 
@@ -222,14 +211,6 @@ internal class RAGDatabaseProxy : DispatchProxy
                 .Invoke(null, [State.BuildInfoResult]);
         }
 
-        if (targetMethod.Name == "CreateCollectionAsync")
-        {
-            State.CreateCollectionCallCount++;
-            return State.CreateCollectionException is not null
-                ? Task.FromException(State.CreateCollectionException)
-                : Task.CompletedTask;
-        }
-
         throw new NotSupportedException($"Unexpected database call: {targetMethod}");
     }
 
@@ -248,7 +229,7 @@ internal class RAGDatabaseProxy : DispatchProxy
 /// ready), and <see cref="RAGCollectionState.SearchIndexListCallCount"/> proves whether a bounded cache actually
 /// avoided a network round trip.
 /// </summary>
-internal class RAGSearchIndexManagerProxy : DispatchProxy
+public class RAGSearchIndexManagerProxy : DispatchProxy
 {
     public RAGCollectionState State { get; set; } = null!;
 
@@ -337,7 +318,7 @@ internal class RAGSearchIndexManagerProxy : DispatchProxy
 /// disposes its owned client if a step after client creation (for example resolving the database/collection)
 /// throws.
 /// </summary>
-internal sealed class FakeMongoClientState
+public sealed class FakeMongoClientState
 {
     public Exception? GetDatabaseException { get; set; }
 
@@ -349,7 +330,7 @@ internal sealed class FakeMongoClientState
 /// <see cref="DispatchProxy"/> only needs to handle the specific members exercised by production code
 /// (<c>GetDatabase</c> and <c>Dispose</c>); every other member is intentionally unsupported.
 /// </summary>
-internal class FakeMongoClientProxy : DispatchProxy
+public class FakeMongoClientProxy : DispatchProxy
 {
     public FakeMongoClientState State { get; set; } = null!;
 

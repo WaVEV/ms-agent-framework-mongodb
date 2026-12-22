@@ -373,10 +373,6 @@ public sealed class MongoDBRAGIndexManager : IAsyncDisposable
     private async Task<MongoDBIndexInfo> CreateVectorSearchIndexCoreAsync(CancellationToken cancellationToken)
     {
         MongoDBVectorSearchIndexDefinition definition = RequireVectorDefinition();
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection,
-            exception => MapMutationException(exception, definition.IndexName, "create"),
-            cancellationToken).ConfigureAwait(false);
         BsonDocument index = await MongoDBSearchIndexes.CreateOnlyAsync(
             _collection.SearchIndexes,
             definition.IndexName,
@@ -409,10 +405,6 @@ public sealed class MongoDBRAGIndexManager : IAsyncDisposable
     private async Task<MongoDBIndexInfo> CreateSearchIndexCoreAsync(CancellationToken cancellationToken)
     {
         MongoDBSearchIndexDefinition definition = RequireSearchDefinition();
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection,
-            exception => MapMutationException(exception, definition.IndexName, "create"),
-            cancellationToken).ConfigureAwait(false);
         BsonDocument index = await MongoDBSearchIndexes.CreateOnlyAsync(
             _collection.SearchIndexes,
             definition.IndexName,
@@ -803,10 +795,6 @@ public sealed class MongoDBRAGIndexManager : IAsyncDisposable
         bool waitUntilReady,
         CancellationToken cancellationToken)
     {
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection,
-            exception => MapMutationException(exception, indexName, "create"),
-            cancellationToken).ConfigureAwait(false);
         BsonDocument index = await MongoDBSearchIndexes.EnsureAsync(
             _collection.SearchIndexes,
             indexName,

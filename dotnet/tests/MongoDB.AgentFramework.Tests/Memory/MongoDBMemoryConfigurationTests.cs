@@ -69,7 +69,7 @@ public sealed class MongoDBMemoryConfigurationTests
         }
     }
 
-    private class ThrowingProxy : DispatchProxy
+    public class ThrowingProxy : DispatchProxy
     {
         protected override object? Invoke(
             System.Reflection.MethodInfo? targetMethod,

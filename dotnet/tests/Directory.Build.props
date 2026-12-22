@@ -1,0 +1,16 @@
+<Project>
+
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <!--
+      The test projects add $(NetFrameworkTfm) to their TargetFrameworks, so the library's net472 build is tested on
+      Windows, the only OS that can run .NET Framework (as in mongo-mevd-provider's test/Directory.Build.props).
+    -->
+    <NetFrameworkTfm Condition="$([MSBuild]::IsOSPlatform('Windows'))">net472</NetFrameworkTfm>
+
+    <!-- xUnit1051: Use TestContext.Current.CancellationToken (xunit v3 analyzer); suppressed as in the MEVD test stack. -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+  </PropertyGroup>
+
+</Project>

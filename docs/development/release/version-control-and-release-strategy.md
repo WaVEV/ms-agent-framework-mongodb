@@ -1,5 +1,10 @@
 # Version control and release strategy
 
+> **.NET (2026-12-02):** .NET packaging, CI and release moved to Evergreen
+> ([`dotnet/evergreen/README.md`](../../../dotnet/evergreen/README.md); L-019, L-020 in the
+> [decision log](../../worklog.md)). The .NET parts of this page other than the `dotnet-v<version>` tag format (the
+> `build/dotnet-packaging-release` branch, the GitHub release coordinator and the NuGet environment) no longer apply.
+
 This document defines the shared release contract for the Python
 `agent-framework-mongodb` and .NET `MongoDB.AgentFramework` packages. Language-specific
 build commands, compatibility matrices, and publishing workflows live on their respective

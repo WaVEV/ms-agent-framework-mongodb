@@ -644,36 +644,45 @@ public sealed class MongoDBRAGProviderSearchTests
         await Assert.ThrowsAsync<MongoDBRetrievalException>(() => provider.SearchAsync("blue widgets"));
     }
 
+    [Theory]
+    [InlineData(MongoDBSearchMode.VectorAnn)]
+    [InlineData(MongoDBSearchMode.VectorEnn)]
+    [InlineData(MongoDBSearchMode.FullText)]
+    [InlineData(MongoDBSearchMode.HybridRrf)]
+    public async Task SearchNeverCreatesAnIndex(MongoDBSearchMode mode)
+    {
+        // Retrieval is read-only with respect to index management: validating the configured index(es) must never
+        // create one. Only the explicit MongoDBRAGIndexManager provisioning methods create indexes.
+        var state = new RAGCollectionState
+        {
+            Results = [new BsonDocument { { "_id", "chunk-1" }, { "text", "chunk" }, { "_ragScore", 0.5 } }],
+            SearchIndexes = [RAGIndexFixtures.ValidVectorIndex(), RAGIndexFixtures.ValidSearchIndex()],
+        };
+        var options = new MongoDBRAGProviderOptions { SearchMode = mode };
+        MongoDBRAGProvider provider = mode == MongoDBSearchMode.FullText
+            ? CreateFullTextProvider(state, options)
+            : CreateProvider(state, options: options);
+
+        await provider.SearchAsync("blue widgets");
+
+        Assert.Equal(0, state.CreateOneCallCount);
+        Assert.Null(state.CreatedSearchIndex);
+    }
+
     private static MongoDBRAGProvider CreateProvider(
         RAGCollectionState state,
         RecordingEmbeddingGenerator? embeddings = null,
-        MongoDBRAGProviderOptions? options = null)
-    {
-        // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); pipeline-shape tests
-        // that legitimately return no results stub a ready Vector Search index for the check to find.
-        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
-        {
-            state.SearchIndexes.Add(RAGIndexFixtures.ValidVectorIndex());
-        }
-
-        return new(
+        MongoDBRAGProviderOptions? options = null) =>
+        new(
             RAGCollectionProxy.Create(state),
             embeddings ?? new RecordingEmbeddingGenerator(),
             3,
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.VectorAnn });
-    }
 
     private static MongoDBRAGProvider CreateFullTextProvider(
         RAGCollectionState state,
-        MongoDBRAGProviderOptions? options = null)
-    {
-        if (state.Results.Count == 0 && state.SearchIndexes.Count == 0)
-        {
-            state.SearchIndexes.Add(RAGIndexFixtures.ValidSearchIndex());
-        }
-
-        return new(
+        MongoDBRAGProviderOptions? options = null) =>
+        new(
             RAGCollectionProxy.Create(state),
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.FullText });
-    }
 }

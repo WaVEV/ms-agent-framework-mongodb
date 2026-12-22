@@ -1,4 +1,5 @@
 using MongoDB.AgentFramework.Samples.Ingestion;
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
@@ -6,24 +7,38 @@ namespace MongoDB.AgentFramework.Samples.Ingestion.Tests;
 
 /// <summary>
 /// Exercises <see cref="MongoChunkStore"/> and <see cref="IncrementalIngestionPipeline"/> end-to-end against a live
-/// MongoDB deployment: unchanged/changed/stale reconciliation, tenant isolation, and bounded cleanup. Every
-/// document this fixture writes carries a unique, test-owned source ID prefix and is deleted in the
-/// <c>finally</c> block, so concurrent runs against the same collection do not interfere with each other and never
-/// leave residue behind.
+/// MongoDB deployment: unchanged/changed/stale reconciliation, tenant isolation, and bounded cleanup. Each test
+/// runs in its own database (dropped afterwards), and every document it writes also carries a unique, test-owned
+/// source ID, which the <c>finally</c> block cleans up through the store's own delete paths.
 /// </summary>
-public sealed class MongoChunkStoreIntegrationTests
+public sealed class MongoChunkStoreIntegrationTests : IAsyncLifetime
 {
-    [MongoIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-ingestion")]
+    [Trait("Category", "Integration")]
     public async Task IncrementalIngestionReconcilesUnchangedChangedAndStaleAgainstLiveMongo()
     {
-        string uri = Environment.GetEnvironmentVariable("MONGODB_URI")!;
-        string databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE")!;
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_INGESTION_COLLECTION") ??
-            "af_ingestion_dotnet_integration";
-
-        using var client = new MongoClient(uri);
-        IMongoCollection<BsonDocument> collection = client.GetDatabase(databaseName).GetCollection<BsonDocument>(collectionName);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(IncrementalIngestionReconcilesUnchangedChangedAndStaleAgainstLiveMongo));
+        IMongoCollection<BsonDocument> collection = _client.GetDatabase(_databaseName).GetCollection<BsonDocument>("chunks");
         string sourceId = $"af_ingestion_dotnet_test_{Guid.NewGuid():N}";
         var store = new MongoChunkStore(collection);
         var pipeline = new IncrementalIngestionPipeline(
@@ -67,17 +82,13 @@ public sealed class MongoChunkStoreIntegrationTests
         }
     }
 
-    [MongoIntegrationFact]
+    [Fact]
     [Trait("Category", "integration-ingestion")]
+    [Trait("Category", "Integration")]
     public async Task DeleteSourceAsyncDeletesMoreThanOneBatchOfRecordsScopedToTenantAndSourceOnlyAgainstLiveMongo()
     {
-        string uri = Environment.GetEnvironmentVariable("MONGODB_URI")!;
-        string databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE")!;
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_INGESTION_COLLECTION") ??
-            "af_ingestion_dotnet_integration";
-
-        using var client = new MongoClient(uri);
-        IMongoCollection<BsonDocument> collection = client.GetDatabase(databaseName).GetCollection<BsonDocument>(collectionName);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(DeleteSourceAsyncDeletesMoreThanOneBatchOfRecordsScopedToTenantAndSourceOnlyAgainstLiveMongo));
+        IMongoCollection<BsonDocument> collection = _client.GetDatabase(_databaseName).GetCollection<BsonDocument>("chunks");
         string sourceId = $"af_ingestion_dotnet_test_{Guid.NewGuid():N}";
         string otherSourceId = $"af_ingestion_dotnet_test_{Guid.NewGuid():N}";
         var store = new MongoChunkStore(collection);
@@ -164,24 +175,6 @@ public sealed class MongoChunkStoreIntegrationTests
 
         public void Dispose()
         {
-        }
-    }
-
-    /// <summary>
-    /// Skips this fixture's tests unless <c>MONGODB_URI</c>/<c>MONGODB_DATABASE</c> are configured, matching the
-    /// repo-wide credential-gating convention (see <c>MongoDBRAGIntegrationTests.MongoIntegrationFactAttribute</c>).
-    /// </summary>
-    internal sealed class MongoIntegrationFactAttribute : FactAttribute
-    {
-        public MongoIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-ingestion. Optionally set " +
-                    "MONGODB_INGESTION_COLLECTION (default 'af_ingestion_dotnet_integration'); this fixture " +
-                    "creates no index and only touches documents under its own unique, test-owned source ID.";
-            }
         }
     }
 }

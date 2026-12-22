@@ -146,20 +146,6 @@ public sealed class MongoDBRAGProviderOptions
     /// <summary>Gets or sets an optional complete retrieval deadline.</summary>
     public TimeSpan? RetrievalTimeout { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether the provider creates its RAG collection (when missing) and the Vector Search and/or
-    /// Search indexes its configured <see cref="SearchMode"/> requires automatically on first
-    /// <see cref="MongoDBRAGProvider.SearchAsync"/>, for development. Defaults to <see langword="false"/>:
-    /// production deployments should keep index provisioning an explicit, separately privileged operation (see
-    /// docs/spec/features/index-management.md's least-privilege roles) via <see cref="MongoDBRAGIndexManager"/>.
-    /// When disabled and a required index is missing, a search that would otherwise silently return no chunks
-    /// raises a clear <see cref="MongoDBIndexMissingException"/> instead. Index definitions are derived from the
-    /// configured index/field names, the embedding dimensions, and the mandatory-filter fields; a mode that does
-    /// not use an index kind (for example <see cref="MongoDBSearchMode.FullText"/> and the Vector Search index)
-    /// never creates it.
-    /// </summary>
-    public bool AutoCreateIndexes { get; set; }
-
     /// <summary>Validates all options without contacting MongoDB.</summary>
     public void Validate()
     {
@@ -269,7 +255,6 @@ public sealed class MongoDBRAGProviderOptions
             IncludeScoreDetails = IncludeScoreDetails,
             MandatoryFilter = MandatoryFilter,
             RetrievalTimeout = RetrievalTimeout,
-            AutoCreateIndexes = AutoCreateIndexes,
         };
     }
 

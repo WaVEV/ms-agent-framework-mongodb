@@ -6,9 +6,12 @@ For more information [see](https://adr.github.io/)
 
 ## Decision Index
 
-All decisions remain proposed until their listed deciders approve them in a pull request. The canonical
-[implementation specifications](../spec/README.md) define the work that may begin now; proposed ADRs record rationale
-but do not override those specifications.
+All decisions remain proposed until their listed deciders approve them in a pull request. For the Python package, the
+canonical [implementation specifications](../spec/README.md) define the work that may begin now; proposed ADRs record
+rationale but do not override those specifications. For the .NET package, the specs are reference only
+([README-dotnet.md](../spec/README-dotnet.md)); .NET behaviour is defined by the code and its tests, the ADRs below
+that still hold, and [worklog.md](../worklog.md). An ADR marked "revised for .NET" still stands for Python unless it
+says otherwise.
 
 | ADR | Decision | Status |
 | --- | --- | --- |
@@ -22,14 +25,14 @@ but do not override those specifications.
 | [0008](0008-store-versioned-exact-history-with-atomic-ordering.md) | Store versioned exact history with atomic ordering | Proposed |
 | [0009](0009-enforce-behavioral-not-physical-parity.md) | Enforce behavioral rather than physical parity | Proposed |
 | [0010](0010-fail-open-only-at-agent-adapter-boundaries.md) | Fail open only at agent adapter boundaries | Proposed |
-| [0011](0011-release-features-through-staged-quality-gates.md) | Release features through staged quality gates | Proposed |
-| [0012](0012-include-session-and-checkpoint-stores.md) | Include Session Store and Workflow Checkpoint Store | Proposed |
-| [0013](0013-establish-project-and-publishing-governance.md) | Establish project and publishing governance | Proposed |
-| [0014](0014-publish-only-tested-compatibility-ranges.md) | Publish only tested compatibility ranges | Proposed |
+| [0011](0011-release-features-through-staged-quality-gates.md) | Release features through staged quality gates | Proposed (superseded for .NET by the Evergreen pipeline, L-019; stands for Python) |
+| [0012](0012-include-session-and-checkpoint-stores.md) | Include Session Store and Workflow Checkpoint Store | Proposed (revised for .NET by R-045 and D4, L-022; stands for Python) |
+| [0013](0013-establish-project-and-publishing-governance.md) | Establish project and publishing governance | Proposed (superseded for .NET by the Evergreen pipeline, L-019; still proposed for Python) |
+| [0014](0014-publish-only-tested-compatibility-ranges.md) | Publish only tested compatibility ranges | Proposed (revised for .NET by D3, L-021; stands for Python) |
 | [0015](0015-default-memory-persistence-to-fail-open.md) | Default Memory persistence to fail open | Proposed |
 | [0016](0016-keep-index-facades-in-runtime-packages.md) | Keep explicit index facades in runtime packages | Proposed |
 | [0017](0017-use-standard-telemetry-without-unapproved-markers.md) | Use standard telemetry without unapproved markers | Proposed |
-| [0018](0018-version-gate-persistence-contracts.md) | Version-gate persistence contracts | Proposed |
+| [0018](0018-version-gate-persistence-contracts.md) | Version-gate persistence contracts | Proposed (revised for .NET by R-045 and D4, L-022; stands for Python) |
 
 External release prerequisites are tracked in the [resolved implementation decisions](../spec/project/scope.md#resolved-implementation-decisions) and Foundation gate.
 

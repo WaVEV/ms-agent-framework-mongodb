@@ -1,3 +1,4 @@
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Driver;
 
 namespace MongoDB.AgentFramework.Tests.RAG;
@@ -8,23 +9,37 @@ namespace MongoDB.AgentFramework.Tests.RAG;
 /// <c>DropVectorSearchIndexAsync</c>/<c>DropSearchIndexAsync</c>) followed by the read-only runtime role
 /// (<c>ValidateHybridAsync</c>) a <see cref="MongoDBRAGProvider"/> configured for
 /// <see cref="MongoDBSearchMode.HybridRrf"/> would play in production, demonstrating the least-privilege
-/// separation docs/spec/features/index-management.md and ADR 0006 describe. Skips cleanly (no failure) when
-/// <c>MONGODB_URI</c>/<c>MONGODB_DATABASE</c> are not configured, matching
-/// <see cref="MongoDBRAGIntegrationTests"/>'s pattern.
+/// separation docs/spec/features/index-management.md and ADR 0006 describe. Runs against the per-process
+/// Atlas-local container, or <c>MONGODB_URI</c> when set.
 /// </summary>
-public sealed class MongoDBRAGIndexManagerIntegrationTests
+public sealed class MongoDBRAGIndexManagerIntegrationTests : IAsyncLifetime
 {
-    [MongoIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-index-management")]
+    [Trait("Category", "Integration")]
     public async Task ProvisionerRoleCreatesBothIndexesAndRuntimeRoleValidatesWithoutMutating()
     {
-        string? uri = Environment.GetEnvironmentVariable("MONGODB_URI");
-        string? databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE");
-        Assert.False(string.IsNullOrWhiteSpace(uri));
-        Assert.False(string.IsNullOrWhiteSpace(databaseName));
-
-        string collectionName = $"af_rag_index_mgmt_dotnet_test_{Guid.NewGuid():N}";
-        using var client = new MongoClient(uri!);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(ProvisionerRoleCreatesBothIndexesAndRuntimeRoleValidatesWithoutMutating));
+        const string collectionName = "rag_chunks";
         var vectorDefinition = new MongoDBVectorSearchIndexDefinition(
             indexName: "agent_framework_rag_vector",
             vectorFieldName: "embedding",
@@ -38,16 +53,16 @@ public sealed class MongoDBRAGIndexManagerIntegrationTests
         // The "provisioner" facade: standing in for deployment-time tooling running under a more privileged
         // identity than the runtime provider connects with.
         await using var provisioner = new MongoDBRAGIndexManager(
-            client, databaseName!, collectionName, vectorDefinition, searchDefinition);
+            _client, _databaseName, collectionName, vectorDefinition, searchDefinition);
 
         // The "runtime" facade: read-only validation only, standing in for what a running
         // MongoDBRAGProvider configured for HybridRrf would do on every query path.
         await using var runtime = new MongoDBRAGIndexManager(
-            client, databaseName!, collectionName, vectorDefinition, searchDefinition);
+            _client, _databaseName, collectionName, vectorDefinition, searchDefinition);
 
         try
         {
-            await client.GetDatabase(databaseName!).CreateCollectionAsync(collectionName);
+            await _client.GetDatabase(_databaseName).CreateCollectionAsync(collectionName);
             Assert.Null(await provisioner.GetVectorSearchIndexAsync());
             Assert.Null(await provisioner.GetSearchIndexAsync());
 
@@ -64,22 +79,8 @@ public sealed class MongoDBRAGIndexManagerIntegrationTests
         }
         finally
         {
-            Assert.StartsWith("af_rag_index_mgmt_dotnet_test_", collectionName);
             await provisioner.DropVectorSearchIndexAsync();
             await provisioner.DropSearchIndexAsync();
-            await client.GetDatabase(databaseName!).DropCollectionAsync(collectionName);
-        }
-    }
-
-    internal sealed class MongoIntegrationFactAttribute : FactAttribute
-    {
-        public MongoIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-index-management.";
-            }
         }
     }
 }

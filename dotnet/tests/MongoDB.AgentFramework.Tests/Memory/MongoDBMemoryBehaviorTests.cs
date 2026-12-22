@@ -114,6 +114,30 @@ public sealed class MongoDBMemoryBehaviorTests
     }
 
     [Fact]
+    public async Task StoreAndSearchNeverCreateTheVectorSearchIndex()
+    {
+        // Runtime persistence and retrieval are read-only with respect to index management: the Vector Search
+        // index is created only by the explicit EnsureVectorSearchIndexAsync provisioning method.
+        var state = new MemoryCollectionState();
+        MongoDBMemoryProvider provider = CreateProvider(state);
+        var scope = new MongoDBMemoryScope(userId: "user");
+
+        await provider.StoreAsync([new ChatMessage(ChatRole.User, "blue")], scope);
+        state.Results =
+        [
+            new BsonDocument
+            {
+                { "_id", "m1" }, { "role", "user" }, { "content", "blue" },
+                { "score", 0.9 }, { "session_id", "s" },
+            },
+        ];
+        await provider.SearchAsync("blue", scope);
+
+        Assert.Equal(0, state.CreateOneCallCount);
+        Assert.Null(state.CreatedSearchIndex);
+    }
+
+    [Fact]
     public async Task LifecycleDeletionAlwaysCombinesIdAndAuthorizationScope()
     {
         var state = new MemoryCollectionState();

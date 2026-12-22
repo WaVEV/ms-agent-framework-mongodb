@@ -1,20 +1,38 @@
 using Microsoft.Extensions.AI;
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Driver;
 
 namespace MongoDB.AgentFramework.Tests.History;
 
-public sealed class MongoDBChatHistoryIntegrationTests
+public sealed class MongoDBChatHistoryIntegrationTests : IAsyncLifetime
 {
-    [MongoHistoryIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-history")]
+    [Trait("Category", "Integration")]
     public async Task ExactReloadRetryIsolationAndAuthorizedCleanup()
     {
-        string uri = Environment.GetEnvironmentVariable("MONGODB_URI")!;
-        string databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE")!;
-        string collectionName = $"af_history_dotnet_test_{Guid.NewGuid():N}";
-        using var client = new MongoClient(uri);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(ExactReloadRetryIsolationAndAuthorizedCleanup));
         IMongoCollection<MongoDB.Bson.BsonDocument> collection =
-            client.GetDatabase(databaseName).GetCollection<MongoDB.Bson.BsonDocument>(collectionName);
+            _client.GetDatabase(_databaseName).GetCollection<MongoDB.Bson.BsonDocument>("chat_history");
 
         static MongoDBChatHistoryProviderOptions Options(string tenantId) =>
             new()
@@ -89,23 +107,9 @@ public sealed class MongoDBChatHistoryIntegrationTests
         }
         finally
         {
-            Assert.StartsWith("af_history_dotnet_test_", collectionName);
-            await client.GetDatabase(databaseName).DropCollectionAsync(collectionName);
             await provider.DisposeAsync();
             await reloaded.DisposeAsync();
             await otherTenant.DisposeAsync();
-        }
-    }
-
-    private sealed class MongoHistoryIntegrationFactAttribute : FactAttribute
-    {
-        public MongoHistoryIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-history.";
-            }
         }
     }
 }

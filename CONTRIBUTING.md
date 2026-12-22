@@ -156,6 +156,17 @@ Before creating a commit:
 
 If a required external integration test cannot run, record the reason and remaining evidence in the pull request. Do not claim unsupported validation in the commit message or pull request.
 
+## .NET Releases
+
+The .NET package is built, signed, and released by Evergreen, as MongoDB's other .NET packages are; see [dotnet/evergreen/README.md](dotnet/evergreen/README.md). Pull requests also run the GitHub Actions build in `.github/workflows/dotnet-build.yml`.
+
+1. In a pull request, update `dotnet/CHANGELOG.md` and keep `<Version>` in `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj` at the version being released (it is the base of untagged CI build versions). `dotnet/tests/PackageSmokeTest/PackageSmokeTest.csproj` reads that `<Version>` itself, so there is nothing else to bump.
+2. Before tagging, confirm the commit to be tagged has green Evergreen and GitHub Actions runs. Releases do not gate on the Windows or unit-test variants (as in `mongo-mevd-provider`).
+3. After it merges, tag the merge commit `dotnet-v<version>` (for example `dotnet-v0.1.0-preview.1`) and push the tag. The package version comes from the tag.
+4. Evergreen's `^dotnet-v.*` git tag alias then packs and signs the package, runs the smoke tests against it, pushes it to NuGet.org, and produces the SSDLC reports.
+
+Release tags are never moved or deleted; fix a bad release with a new version.
+
 ## History Safety
 
 - Create commits only when explicitly requested by the repository owner or active contributor.

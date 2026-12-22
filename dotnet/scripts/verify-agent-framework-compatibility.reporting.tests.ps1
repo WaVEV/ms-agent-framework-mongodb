@@ -18,6 +18,11 @@ Assert-True ($text -match '\$rows\.Count -ne \$Versions\.Count') 'Final report c
 Assert-True ($text -match '\$row\.executed \+= \$executed') 'Executed count aggregates every test project'
 Assert-True ($text -match 'produced no readable TRX evidence') 'Missing TRX is a reported failure'
 Assert-True ($text -match 'TRX reports zero executed tests') 'Zero-test result is a reported failure'
+$dotnetCalls = @([regex]::Matches($text, '& dotnet (?:restore|build|test|pack|run)\b(?:[^\r\n]*`\r?\n)*[^\r\n]*') |
+    ForEach-Object { $_.Value })
+Assert-True ($dotnetCalls.Count -eq 7) 'Every restore, build, test, pack and consumer invocation is found'
+Assert-True (@($dotnetCalls | Where-Object { $_ -notmatch '@msbuildOverrides' }).Count -eq 0) `
+    'Every dotnet invocation passes the extra MSBuild properties'
 
 if ($failures -gt 0) { exit 1 }
 Write-Host 'All compatibility reporting structure self-tests PASSED.' -ForegroundColor Green

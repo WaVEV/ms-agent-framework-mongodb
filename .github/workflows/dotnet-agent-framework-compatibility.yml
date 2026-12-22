@@ -18,11 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
+      extensions-ai-version: ${{ steps.latest-dependencies.outputs.extensions-ai-version }}
+      extensions-logging-version: ${{ steps.latest-dependencies.outputs.extensions-logging-version }}
+      mongodb-driver-version: ${{ steps.latest-dependencies.outputs.mongodb-driver-version }}
+      bcl-async-interfaces-version: ${{ steps.latest-dependencies.outputs.bcl-async-interfaces-version }}
+      system-text-json-version: ${{ steps.latest-dependencies.outputs.system-text-json-version }}
+      tasks-extensions-version: ${{ steps.latest-dependencies.outputs.tasks-extensions-version }}
+      diagnostic-source-version: ${{ steps.latest-dependencies.outputs.diagnostic-source-version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          global-json-file: dotnet/global.json
       - name: Resolve latest stable, latest preview, and optional exact version
         id: resolve
         shell: pwsh
@@ -30,7 +37,40 @@ jobs:
         env:
           EXACT_VERSION: ${{ inputs.exact_version }}
         run: ./scripts/resolve-agent-framework-versions.ps1 -Mode AllDispatch -ExactVersion $env:EXACT_VERSION
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # The library's other runtime dependencies are floors too (D3). Test them at their latest stable versions
+      # alongside each MAF version, so a MAF release that raises one of their minimums doesn't fail restore (NU1605)
+      # and their newest releases get tested without moving the floors. The last four are the library's
+      # net472-only references and System.Text.Json (a reference on every target framework); newer Microsoft.Extensions
+      # packages need newer ones, so they float too.
+      - name: Resolve latest stable versions of the other runtime dependencies
+        id: latest-dependencies
+        shell: bash
+        working-directory: dotnet
+        run: |
+          set -euo pipefail
+          # Highest version without a prerelease label, from the NuGet flat-container index.
+          latest_stable() {
+            curl -fsSL "https://api.nuget.org/v3-flatcontainer/$(echo "$1" | tr '[:upper:]' '[:lower:]')/index.json" |
+              python3 -c 'import json, sys; v = [x for x in json.load(sys.stdin)["versions"] if "-" not in x]; print(max(v, key=lambda x: tuple(map(int, x.split(".")))))'
+          }
+          mkdir -p artifacts/agent-framework-version-resolution
+          summary=artifacts/agent-framework-version-resolution/runtime-dependencies.md
+          echo "# Latest stable runtime dependencies" > "$summary"
+          for entry in \
+            "extensions-ai-version Microsoft.Extensions.AI.Abstractions" \
+            "extensions-logging-version Microsoft.Extensions.Logging.Abstractions" \
+            "mongodb-driver-version MongoDB.Driver" \
+            "bcl-async-interfaces-version Microsoft.Bcl.AsyncInterfaces" \
+            "system-text-json-version System.Text.Json" \
+            "tasks-extensions-version System.Threading.Tasks.Extensions" \
+            "diagnostic-source-version System.Diagnostics.DiagnosticSource"; do
+            read -r output package <<< "$entry"
+            version=$(latest_stable "$package")
+            echo "$package $version"
+            echo "- \`$package\`: \`$version\`" >> "$summary"
+            echo "$output=$version" >> "${GITHUB_OUTPUT:-/dev/null}"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-framework-version-resolution
           path: dotnet/artifacts/agent-framework-version-resolution/*
@@ -39,25 +79,43 @@ jobs:
   compatibility:
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         version: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
+          global-json-file: dotnet/global.json
           dotnet-version: |
             8.0.x
-            9.0.x
             10.0.x
       - name: Restore, test, build, pack, and consumer-smoke exact version
         shell: pwsh
         working-directory: dotnet
-        run: ./scripts/verify-agent-framework-compatibility.ps1 -Configuration Release -Versions "${{ matrix.version }}"
+        env:
+          EXTENSIONS_AI_VERSION: ${{ needs.resolve.outputs.extensions-ai-version }}
+          EXTENSIONS_LOGGING_VERSION: ${{ needs.resolve.outputs.extensions-logging-version }}
+          MONGODB_DRIVER_VERSION: ${{ needs.resolve.outputs.mongodb-driver-version }}
+          BCL_ASYNC_INTERFACES_VERSION: ${{ needs.resolve.outputs.bcl-async-interfaces-version }}
+          SYSTEM_TEXT_JSON_VERSION: ${{ needs.resolve.outputs.system-text-json-version }}
+          TASKS_EXTENSIONS_VERSION: ${{ needs.resolve.outputs.tasks-extensions-version }}
+          DIAGNOSTIC_SOURCE_VERSION: ${{ needs.resolve.outputs.diagnostic-source-version }}
+          AGENT_FRAMEWORK_VERSION: ${{ matrix.version }}
+        run: >-
+          ./scripts/verify-agent-framework-compatibility.ps1 -Configuration Release -Versions "$env:AGENT_FRAMEWORK_VERSION"
+          -MSBuildProperties "ExtensionsAIVersion=$env:EXTENSIONS_AI_VERSION",
+          "ExtensionsLoggingVersion=$env:EXTENSIONS_LOGGING_VERSION",
+          "MongoDBDriverVersion=$env:MONGODB_DRIVER_VERSION",
+          "BclAsyncInterfacesVersion=$env:BCL_ASYNC_INTERFACES_VERSION",
+          "SystemTextJsonVersion=$env:SYSTEM_TEXT_JSON_VERSION",
+          "TasksExtensionsVersion=$env:TASKS_EXTENSIONS_VERSION",
+          "DiagnosticSourceVersion=$env:DIAGNOSTIC_SOURCE_VERSION"
       - name: Upload TRX, JSON, and Markdown reports
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-framework-compat-${{ matrix.version }}
           path: dotnet/artifacts/agent-framework-compat-results/*

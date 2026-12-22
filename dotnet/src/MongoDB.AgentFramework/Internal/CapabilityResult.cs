@@ -28,7 +28,7 @@ internal sealed class CapabilityResult
         DetectedValues = new ReadOnlyDictionary<string, string>(
             detectedValues is null
                 ? new Dictionary<string, string>()
-                : new Dictionary<string, string>(detectedValues, StringComparer.Ordinal));
+                : detectedValues.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
     }
 
     public string Name { get; }

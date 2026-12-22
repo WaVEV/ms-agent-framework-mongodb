@@ -1,5 +1,6 @@
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Driver;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -8,18 +9,35 @@ using System.Text.Json;
 
 namespace MongoDB.AgentFramework.Tests.Persistence;
 
-public sealed class MongoDBAgentSessionStoreIntegrationTests
+public sealed class MongoDBAgentSessionStoreIntegrationTests : IAsyncLifetime
 {
-    [MongoPersistenceIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-persistence")]
+    [Trait("Category", "Integration")]
     public async Task ExactReloadCasRetryIsolationTtlAndAuthorizedCleanup()
     {
-        string uri = Environment.GetEnvironmentVariable("MONGODB_URI")!;
-        string databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE")!;
-        string collectionName = $"af_persistence_dotnet_test_{Guid.NewGuid():N}";
-        using var client = new MongoClient(uri);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(ExactReloadCasRetryIsolationTtlAndAuthorizedCleanup));
         IMongoCollection<MongoDB.Bson.BsonDocument> collection =
-            client.GetDatabase(databaseName).GetCollection<MongoDB.Bson.BsonDocument>(collectionName);
+            _client.GetDatabase(_databaseName).GetCollection<MongoDB.Bson.BsonDocument>("agent_sessions");
 
         static MongoDBAgentSessionStoreOptions Options(string tenantId) =>
             new()
@@ -91,8 +109,6 @@ public sealed class MongoDBAgentSessionStoreIntegrationTests
         }
         finally
         {
-            Assert.StartsWith("af_persistence_dotnet_test_", collectionName);
-            await client.GetDatabase(databaseName).DropCollectionAsync(collectionName);
             await store.DisposeAsync();
             await otherTenant.DisposeAsync();
         }
@@ -144,18 +160,6 @@ public sealed class MongoDBAgentSessionStoreIntegrationTests
         {
             await Task.CompletedTask;
             yield break;
-        }
-    }
-
-    private sealed class MongoPersistenceIntegrationFactAttribute : FactAttribute
-    {
-        public MongoPersistenceIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-persistence.";
-            }
         }
     }
 }

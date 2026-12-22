@@ -9,6 +9,12 @@ informed: [Contributors]
 
 # Publish only tested compatibility ranges
 
+> **.NET status (2026-12-02):** Revised for .NET by D3 (L-021, L-023). Runtime dependencies are minimum-only floors
+> with no upper bound: a floor is the oldest version we compile and test against (on every pull request), and the
+> compatibility workflow tests the latest Agent Framework release weekly without moving the floor. "Test the oldest
+> and newest" still holds, but the newest tested version is not a declared ceiling. Floors move only for a needed API
+> or a security fix (see `dotnet/AGENTS.md`, "Dependencies"). Still stands for Python.
+
 ## Context and Problem Statement
 
 Agent Framework, drivers, runtimes, MongoDB server versions, and Search deployment capabilities evolve independently. Static assumptions would overstate support.

@@ -5,15 +5,21 @@
 .DESCRIPTION
     Every requested version receives exactly one report row, even when restore, build, dependency validation,
     tests, package creation, or consumer smoke fails. TRX, JSON, and Markdown evidence is retained under
-    artifacts/agent-framework-compat-results. The tracked [1.13.0,1.29.0) range is never edited or widened.
+    artifacts/agent-framework-compat-results. The tracked floor in Directory.Packages.props is never edited.
+    -MSBuildProperties adds Name=Value MSBuild properties to every restore, build, test, pack and consumer run; the
+    weekly workflow uses it to float the other runtime dependencies to their latest versions (for example
+    ExtensionsAIVersion=10.12.0, ExtensionsLoggingVersion=10.0.14, MongoDBDriverVersion=3.15.0).
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Versions = @('1.13.0', '1.28.0'),
-    [string]$Configuration = 'Release'
+    [string[]]$Versions = @('1.28.0'),
+    [string]$Configuration = 'Release',
+    [ValidatePattern('^[A-Za-z_][A-Za-z0-9_]*=[^\s;]+$')]
+    [string[]]$MSBuildProperties = @()
 )
 
 $ErrorActionPreference = 'Stop'
+$msbuildOverrides = @($MSBuildProperties | ForEach-Object { "-p:$_" })
 . (Join-Path $PSScriptRoot 'TrxResults.ps1')
 
 $dotnetRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
@@ -58,7 +64,9 @@ function Write-Reports([System.Collections.Generic.List[object]]$Rows) {
     @"
 # MongoDB.AgentFramework compatibility report
 
-The package range remains `[1.13.0,1.29.0)`. These rows are drift/test evidence only and do not widen it.
+The package floors in Directory.Packages.props are unchanged. These rows are drift/test evidence only and do not raise them.
+
+Other MSBuild overrides: $(if ($MSBuildProperties.Count -gt 0) { $MSBuildProperties -join ', ' } else { 'none' })
 
 | Exact version | Result | Completed stage | Tests executed | Consumer smoke | Detail |
 | --- | --- | --- | ---: | --- | --- |
@@ -83,15 +91,15 @@ foreach ($version in $Versions) {
 
         $row.stage = 'restore'
         foreach ($project in $testProjects) {
-            & dotnet restore $project.Path "-p:AgentFrameworkVersion=$version"
+            & dotnet restore $project.Path "-p:AgentFrameworkVersion=$version" @msbuildOverrides
             if ($LASTEXITCODE -ne 0) { throw "Restore failed for $($project.Name) (exit $LASTEXITCODE)." }
         }
 
         $row.stage = 'build'
-        & dotnet build $srcProject --configuration $Configuration "-p:AgentFrameworkVersion=$version" --no-restore
+        & dotnet build $srcProject --configuration $Configuration "-p:AgentFrameworkVersion=$version" @msbuildOverrides --no-restore
         if ($LASTEXITCODE -ne 0) { throw "Package source build failed (exit $LASTEXITCODE)." }
         foreach ($project in $testProjects) {
-            & dotnet build $project.Path --configuration $Configuration "-p:AgentFrameworkVersion=$version" --no-restore
+            & dotnet build $project.Path --configuration $Configuration "-p:AgentFrameworkVersion=$version" @msbuildOverrides --no-restore
             if ($LASTEXITCODE -ne 0) { throw "Build failed for $($project.Name) (exit $LASTEXITCODE)." }
         }
 
@@ -110,7 +118,7 @@ foreach ($version in $Versions) {
             New-Item -ItemType Directory -Path $projectResults -Force | Out-Null
             $trxName = "$($project.Name)-$version.trx"
             $trxPath = Join-Path $projectResults $trxName
-            & dotnet test $project.Path --configuration $Configuration "-p:AgentFrameworkVersion=$version" `
+            & dotnet test $project.Path --configuration $Configuration "-p:AgentFrameworkVersion=$version" @msbuildOverrides `
                 --no-build --no-restore --logger "trx;LogFileName=$trxName" --results-directory $projectResults
             $testExit = $LASTEXITCODE
             $executed = Get-TrxExecutedCount -TrxPath $trxPath
@@ -123,7 +131,7 @@ foreach ($version in $Versions) {
 
         $row.stage = 'package'
         Clear-PathIfExists $packagesDir
-        & dotnet pack $srcProject --configuration $Configuration "-p:AgentFrameworkVersion=$version" `
+        & dotnet pack $srcProject --configuration $Configuration "-p:AgentFrameworkVersion=$version" @msbuildOverrides `
             -p:ContinuousIntegrationBuild=true -p:CI=true -p:PackageOutputPath=$packagesDir --no-restore
         if ($LASTEXITCODE -ne 0) { throw "Package build failed (exit $LASTEXITCODE)." }
 
@@ -133,10 +141,10 @@ foreach ($version in $Versions) {
         Clear-PathIfExists $consumerCache
         $env:NUGET_PACKAGES = $consumerCache
         try {
-            & dotnet restore $smokeProject --force --no-cache "-p:AgentFrameworkVersion=$version"
+            & dotnet restore $smokeProject --force --no-cache "-p:AgentFrameworkVersion=$version" @msbuildOverrides
             if ($LASTEXITCODE -ne 0) { throw "Package consumer restore failed (exit $LASTEXITCODE)." }
             & dotnet run --project $smokeProject --configuration $Configuration --framework net8.0 `
-                "-p:AgentFrameworkVersion=$version" --no-restore
+                "-p:AgentFrameworkVersion=$version" @msbuildOverrides --no-restore
             if ($LASTEXITCODE -ne 0) { throw "Package consumer smoke failed (exit $LASTEXITCODE)." }
         }
         finally {

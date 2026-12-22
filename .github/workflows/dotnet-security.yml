@@ -16,7 +16,6 @@ on:
   push:
     branches:
       - main
-      - build/dotnet-packaging-release
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -32,14 +31,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
+          global-json-file: dotnet/global.json
           dotnet-version: |
             8.0.x
-            9.0.x
             10.0.x
 
       - name: Restore
@@ -50,6 +49,10 @@ jobs:
       # step must inspect its own output text and fail the job explicitly. `--include-transitive` is required so
       # a vulnerability introduced only by a dependency-of-a-dependency is still caught, matching
       # docs/spec/observability-security.md's "Run dependency and secret scanning in CI" requirement.
+      # The library's runtime dependencies are minimum-only floors (D3, dotnet/AGENTS.md "Dependencies"), and a
+      # plain restore resolves exactly those floors, so this audits the versions apps get by default. NuGetAudit
+      # also runs during the Restore step above; with TreatWarningsAsErrors, a vulnerable floor fails that step
+      # (NU1901-NU1904) before this one runs.
       - name: Audit direct and transitive NuGet dependencies for known vulnerabilities
         working-directory: dotnet
         shell: pwsh
@@ -68,7 +71,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Proves the scanner itself still detects a real secret shape and still respects its documented
       # SENTINEL-SECRET- test-fixture exclusion, using disposable scratch git repos so no secret-shaped
@@ -98,23 +101,26 @@ jobs:
       actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
+          global-json-file: dotnet/global.json
           dotnet-version: |
             8.0.x
-            9.0.x
             10.0.x
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@e60ea984bd3baa95954f2856bcf24f9eaba46637 # v3.37.5
         with:
           languages: csharp
+          build-mode: manual
 
-      - name: Build (autobuild)
-        uses: github/codeql-action/autobuild@e60ea984bd3baa95954f2856bcf24f9eaba46637 # v3.37.5
+      # Autobuild looks for .sln/.csproj files; the solution here is a .slnx under dotnet/, so build it explicitly.
+      - name: Build
+        working-directory: dotnet
+        run: dotnet build ./MongoDB.AgentFramework.slnx --configuration Release
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@e60ea984bd3baa95954f2856bcf24f9eaba46637 # v3.37.5

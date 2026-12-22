@@ -6,7 +6,7 @@ using System.Reflection;
 
 namespace MongoDB.AgentFramework.Tests.History;
 
-internal sealed class HistoryCollectionState
+public sealed class HistoryCollectionState
 {
     private readonly object _gate = new();
 
@@ -30,12 +30,6 @@ internal sealed class HistoryCollectionState
 
     public List<BsonDocument> InsertAttempts { get; } = [];
 
-    /// <summary>Records each <c>CreateCollectionAsync</c> call, proving a bounded once-per-instance ensure.</summary>
-    public int CreateCollectionCallCount { get; set; }
-
-    /// <summary>When set, <c>CreateCollectionAsync</c> fails with this exception (for example NamespaceExists).</summary>
-    public Exception? CreateCollectionException { get; set; }
-
     public async Task<T> LockedAsync<T>(Func<T> action)
     {
         await Task.Yield();
@@ -46,7 +40,7 @@ internal sealed class HistoryCollectionState
     }
 }
 
-internal class HistoryCollectionProxy : DispatchProxy
+public class HistoryCollectionProxy : DispatchProxy
 {
     public HistoryCollectionState State { get; set; } = null!;
 
@@ -64,10 +58,6 @@ internal class HistoryCollectionProxy : DispatchProxy
                 return BsonDocumentSerializer.Instance;
             case "get_Settings":
                 return new MongoCollectionSettings();
-            case "get_CollectionNamespace":
-                return new CollectionNamespace("test", "history");
-            case "get_Database":
-                return HistoryFakeDatabaseProxy.Create(State);
             case "get_Indexes":
                 var manager = DispatchProxy.Create<
                     IMongoIndexManager<BsonDocument>,
@@ -193,25 +183,33 @@ internal class HistoryCollectionProxy : DispatchProxy
         });
     }
 
+    // Both deletes mutate State.Documents, so they take the same gate InsertOneAsync/FindOneAndUpdateAsync/
+    // FindAsync use. Without it a concurrent insert and delete corrupt the List<BsonDocument> (previously
+    // unguarded here, causing an intermittent NullReferenceException in Matches under true concurrency).
     private Task<DeleteResult> DeleteManyAsync(object?[] args)
     {
         BsonDocument filter = Render((FilterDefinition<BsonDocument>)args[0]!);
-        int before = State.Documents.Count;
-        State.Documents.RemoveAll(document => Matches(document, filter));
-        return Task.FromResult<DeleteResult>(
-            new HistoryDeleteResult(before - State.Documents.Count));
+        return State.LockedAsync<DeleteResult>(() =>
+        {
+            int before = State.Documents.Count;
+            State.Documents.RemoveAll(document => Matches(document, filter));
+            return new HistoryDeleteResult(before - State.Documents.Count);
+        });
     }
 
     private Task<DeleteResult> DeleteOneAsync(object?[] args)
     {
         BsonDocument filter = Render((FilterDefinition<BsonDocument>)args[0]!);
-        int index = State.Documents.FindIndex(document => Matches(document, filter));
-        if (index >= 0)
+        return State.LockedAsync<DeleteResult>(() =>
         {
-            State.Documents.RemoveAt(index);
-        }
+            int index = State.Documents.FindIndex(document => Matches(document, filter));
+            if (index >= 0)
+            {
+                State.Documents.RemoveAt(index);
+            }
 
-        return Task.FromResult<DeleteResult>(new HistoryDeleteResult(index >= 0 ? 1 : 0));
+            return new HistoryDeleteResult(index >= 0 ? 1 : 0);
+        });
     }
 
     private static BsonDocument Render(FilterDefinition<BsonDocument> filter) =>
@@ -260,7 +258,7 @@ internal class HistoryCollectionProxy : DispatchProxy
     }
 }
 
-internal class HistoryIndexManagerProxy : DispatchProxy
+public class HistoryIndexManagerProxy : DispatchProxy
 {
     public HistoryCollectionState State { get; set; } = null!;
 
@@ -345,7 +343,7 @@ internal sealed class HistoryDeleteResult(long count) : DeleteResult
 /// disposes its owned client if a step after client creation (for example resolving the database/collection)
 /// throws.
 /// </summary>
-internal sealed class FakeMongoClientState
+public sealed class FakeMongoClientState
 {
     public Exception? GetDatabaseException { get; set; }
 
@@ -357,7 +355,7 @@ internal sealed class FakeMongoClientState
 /// <see cref="DispatchProxy"/> only needs to handle the specific members exercised by production code
 /// (<c>GetDatabase</c> and <c>Dispose</c>); every other member is intentionally unsupported.
 /// </summary>
-internal class FakeMongoClientProxy : DispatchProxy
+public class FakeMongoClientProxy : DispatchProxy
 {
     public FakeMongoClientState State { get; set; } = null!;
 
@@ -388,35 +386,5 @@ internal class FakeMongoClientProxy : DispatchProxy
         var client = DispatchProxy.Create<IMongoClient, FakeMongoClientProxy>();
         ((FakeMongoClientProxy)(object)client).State = state;
         return client;
-    }
-}
-
-/// <summary>
-/// Fakes <see cref="IMongoDatabase.CreateCollectionAsync"/> only, used by the opt-in auto-index/Ensure paths that
-/// provision the backing collection before creating indexes. <see cref="HistoryCollectionState.CreateCollectionCallCount"/>
-/// proves whether a bounded once-per-instance ensure avoided a repeated round trip.
-/// </summary>
-internal class HistoryFakeDatabaseProxy : DispatchProxy
-{
-    public HistoryCollectionState State { get; set; } = null!;
-
-    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-    {
-        if (targetMethod!.Name == "CreateCollectionAsync")
-        {
-            State.CreateCollectionCallCount++;
-            return State.CreateCollectionException is not null
-                ? Task.FromException(State.CreateCollectionException)
-                : Task.CompletedTask;
-        }
-
-        throw new NotSupportedException($"Unexpected database call: {targetMethod}");
-    }
-
-    public static IMongoDatabase Create(HistoryCollectionState state)
-    {
-        var database = DispatchProxy.Create<IMongoDatabase, HistoryFakeDatabaseProxy>();
-        ((HistoryFakeDatabaseProxy)(object)database).State = state;
-        return database;
     }
 }

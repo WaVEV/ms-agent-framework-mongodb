@@ -18,6 +18,29 @@ updates:
         patterns:
           - "MongoDB.*"
     ignore:
+      # The library's runtime dependencies are minimum-only floors (D3, dotnet/AGENTS.md "Dependencies"). Under
+      # central package management a version update would raise a floor, which happens only when we need a newer
+      # API or a security fix, never routinely. The weekly compatibility workflow tests the latest stable and preview
+      # MAF, each with the latest stable Microsoft.Extensions.AI.Abstractions, Microsoft.Extensions.Logging.Abstractions
+      # and MongoDB.Driver (and System.Text.Json, plus the net472-only Microsoft.Bcl.AsyncInterfaces,
+      # System.Threading.Tasks.Extensions and System.Diagnostics.DiagnosticSource), and dotnet-security.yml's audit
+      # catches a vulnerable floor. Test and build packages still get version updates.
+      - dependency-name: "MongoDB.Driver"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "Microsoft.Agents.AI.*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "Microsoft.Extensions.AI.Abstractions"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "Microsoft.Extensions.Logging.Abstractions"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "Microsoft.Bcl.AsyncInterfaces"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "System.Text.Json"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "System.Threading.Tasks.Extensions"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "System.Diagnostics.DiagnosticSource"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: "System.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.Extensions.*"

@@ -1,40 +1,36 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <IsPackable>false</IsPackable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
-
-  <PropertyGroup>
-    <!--
-      Same $(AgentFrameworkVersion) indirection as ../../src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj
-      (docs/spec/compatibility-migration.md compatibility matrix), so the compatibility-matrix job/script can
-      override this project's own explicit Microsoft.Agents.AI.Workflows reference (see below) to the same exact
-      pinned version as the main package under test, rather than leaving it independently resolved to the full
-      range.
-    -->
-    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.29.0)</AgentFrameworkVersion>
+    <TargetFrameworks>net11.0;net10.0;net8.0;$(NetFrameworkTfm)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" Version="6.0.4" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
-    <!--
-      Explicit, not just transitive through the ProjectReference below: building this test project directly
-      from a clean restore (e.g. `dotnet test .\dotnet\MongoDB.AgentFramework.slnx` from the repo root) does not
-      reliably flow MongoDB.AgentFramework's own PackageReference compile-time assets to this project's compiler
-      through the ProjectReference alone in every restore graph. Pinned to the same verified range as
-      MongoDB.AgentFramework.csproj (see docs/development/persistence/dotnet-checkpoint-contract-research.md).
-    -->
-    <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="$(AgentFrameworkVersion)" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="JunitXml.TestLogger" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!--
+    net472 (Windows only, ../Directory.Build.props). IsExternalInit is compiled in here too: this project sees the
+    library's internal copy (InternalsVisibleTo) and Docker.DotNet's, and a definition in source avoids the
+    ambiguity (CS8356). DispatchProxy, which the test doubles use, is a package on .NET Framework.
+  -->
+  <PropertyGroup>
+    <InjectIsExternalInitOnLegacy>true</InjectIsExternalInitOnLegacy>
+  </PropertyGroup>
+
+  <Import Project="$(MSBuildThisFileDirectory)..\..\eng\LegacySupport.props" />
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <PackageReference Include="System.Reflection.DispatchProxy" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
   </ItemGroup>
 
   <ItemGroup>

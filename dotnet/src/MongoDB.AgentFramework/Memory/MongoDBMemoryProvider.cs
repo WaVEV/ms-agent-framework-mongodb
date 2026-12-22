@@ -37,7 +37,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
     private readonly object _retryLock = new();
     private readonly RetryState _directRetryState = new();
     private readonly HashSet<string> _activeRetryAttempts = [];
-    private int _indexEnsured;
 
     /// <summary>Defines immutable storage and retrieval scopes for an invocation.</summary>
     public sealed class State
@@ -366,7 +365,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
             return 0;
         }
 
-        await EnsureIndexIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         float[][] vectors = await EmbedAsync(
             eligible.Select(static message => message.Text!),
             cancellationToken).ConfigureAwait(false);
@@ -500,7 +498,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
         bool useExact,
         CancellationToken cancellationToken)
     {
-        await EnsureIndexIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         float[] vector = (await EmbedAsync([query], cancellationToken).ConfigureAwait(false))[0];
         var vectorSearch = new BsonDocument
         {
@@ -540,11 +537,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
                 results.AddRange(cursor.Current.Select(MapSearchResult));
             }
 
-            if (results.Count == 0)
-            {
-                await ThrowIfIndexMissingAsync(cancellationToken).ConfigureAwait(false);
-            }
-
             return results;
         }
         catch (OperationCanceledException)
@@ -557,51 +549,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
                 "MongoDB Memory retrieval failed.",
                 exception);
         }
-    }
-
-    /// <summary>
-    /// The opt-in development path: when <see cref="MongoDBMemoryProviderOptions.AutoCreateIndexes"/> is set,
-    /// creates the Memory collection (when missing) and Vector Search index on first use. Runs at most once per
-    /// provider instance; a failure is not latched so a transient error does not permanently disable the retry.
-    /// </summary>
-    private async Task EnsureIndexIfConfiguredAsync(CancellationToken cancellationToken)
-    {
-        if (!_options.AutoCreateIndexes || Volatile.Read(ref _indexEnsured) == 1)
-        {
-            return;
-        }
-
-        await EnsureVectorSearchIndexInnerAsync(
-            waitUntilReady: false, timeout: null, pollInterval: null, cancellationToken).ConfigureAwait(false);
-        Volatile.Write(ref _indexEnsured, 1);
-    }
-
-    /// <summary>
-    /// Turns the "missing index returns 0 results" silent failure into a clear signal: when a search legitimately
-    /// returned nothing, confirms whether the Vector Search index actually exists before accepting the empty
-    /// result. A missing index raises a typed <see cref="MongoDBIndexMissingException"/> (or, when
-    /// <see cref="MongoDBMemoryProviderOptions.AutoCreateIndexes"/> is set, a warning logged once) rather than an
-    /// empty result that looks like a configured-but-recall-free Memory. Costs one inspection only on the
-    /// empty-result path; non-empty searches never pay for it.
-    /// </summary>
-    private async Task ThrowIfIndexMissingAsync(CancellationToken cancellationToken)
-    {
-        if (await FindIndexAsync(cancellationToken).ConfigureAwait(false) is not null)
-        {
-            return;
-        }
-
-        string message =
-            $"Vector Search index '{_options.IndexName}' does not exist, so Memory search returned no results. " +
-            "Create it with EnsureVectorSearchIndexAsync or MongoDBMemoryIndexManager.EnsureIndexAsync, or set " +
-            $"{nameof(MongoDBMemoryProviderOptions.AutoCreateIndexes)} for development.";
-        if (_options.AutoCreateIndexes)
-        {
-            _logger.LogWarning("{IndexMessage}", message);
-            return;
-        }
-
-        throw new MongoDBIndexMissingException(message);
     }
 
     /// <summary>Deletes one ID only inside the mandatory authorization scope.</summary>
@@ -727,10 +674,6 @@ public sealed class MongoDBMemoryProvider : AIContextProvider, IAsyncDisposable
         TimeSpan? pollInterval,
         CancellationToken cancellationToken)
     {
-        // Search index creation fails on a collection that does not exist yet (the normal state of a new
-        // database), so ensure the collection first; a no-op when it already exists.
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection, MapCreateException, cancellationToken).ConfigureAwait(false);
         BsonDocument? index = await FindIndexAsync(cancellationToken).ConfigureAwait(false);
         bool created = index is null;
         if (index is null)

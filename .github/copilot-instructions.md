@@ -1,12 +1,20 @@
 # GitHub Copilot Instructions
 
-This repository provides independently released MongoDB integrations for Microsoft Agent Framework in Python and .NET. Treat [docs/spec/README.md](../docs/spec/README.md) and its linked documents as the canonical implementation specifications, [docs/spec/implementation-map.md](../docs/spec/implementation-map.md) as the required branch and commit order, and `docs/decisions/` as the record of approved architectural choices. Canonical identities are repository `mongo/ms-agent-framework-mongodb`, Python distribution `agent-framework-mongodb` with import root `agent_framework_mongodb`, and .NET package and namespace `MongoDB.AgentFramework`.
+This repository provides independently released MongoDB integrations for Microsoft Agent Framework in Python and .NET. For the Python package, treat [docs/spec/README.md](../docs/spec/README.md) and its linked documents as the canonical implementation specifications, [docs/spec/implementation-map.md](../docs/spec/implementation-map.md) as the required branch and commit order, and `docs/decisions/` as the record of approved architectural choices. Canonical identities are repository `mongo/ms-agent-framework-mongodb`, Python distribution `agent-framework-mongodb` with import root `agent_framework_mongodb`, and .NET package and namespace `MongoDB.AgentFramework`.
 
 ## Requirement Language
+
+For the Python package:
 
 - `MUST`, `MUST NOT`, and `REQUIRED` requirements are release blockers.
 - `SHOULD` and `SHOULD NOT` requirements require an ADR to override.
 - Do not silently weaken a requirement. Surface conflicts and update the relevant proposed ADR before implementation.
+
+## .NET sources of truth
+
+For the .NET package, the specs are reference only; see `docs/spec/README-dotnet.md`. .NET behaviour is defined by
+the code and its tests, the ADRs in `docs/decisions/` that still hold (a change that overturns one revises or
+supersedes it), and `docs/worklog.md`. .NET working instructions: `dotnet/AGENTS.md`.
 
 ## Product Boundaries
 

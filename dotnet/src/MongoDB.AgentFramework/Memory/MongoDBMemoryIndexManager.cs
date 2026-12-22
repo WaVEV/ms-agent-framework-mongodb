@@ -267,8 +267,6 @@ public sealed class MongoDBMemoryIndexManager : IAsyncDisposable
 
     private async Task<MongoDBIndexInfo> CreateIndexCoreAsync(CancellationToken cancellationToken)
     {
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection, MapCreateException, cancellationToken).ConfigureAwait(false);
         BsonDocument index = await MongoDBSearchIndexes.CreateOnlyAsync(
             _collection.SearchIndexes,
             Definition.IndexName,
@@ -327,8 +325,6 @@ public sealed class MongoDBMemoryIndexManager : IAsyncDisposable
         TimeSpan? pollInterval,
         CancellationToken cancellationToken)
     {
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection, MapCreateException, cancellationToken).ConfigureAwait(false);
         BsonDocument index = await MongoDBSearchIndexes.EnsureAsync(
             _collection.SearchIndexes,
             Definition.IndexName,

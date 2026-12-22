@@ -1,5 +1,9 @@
 # .NET Vector RAG (ANN/ENN) direct search and context adapter
 
+> **Dated (2026-12-02):** this page describes the Agent Framework 1.13.0 floor, the `[1.13.0, 1.17.0)` range
+> and the runtime version gate. Floors are now minimum-only on 1.28.0 and the gate was removed (L-021 to L-023 in
+> the [decision log](../../worklog.md); [`dotnet/AGENTS.md`](../../../dotnet/AGENTS.md)). Kept as background.
+
 This document describes the .NET portion of implementation-map
 [slice 8](../../spec/implementation-map.md), governed by the
 [RAG specification](../../spec/features/rag.md), the

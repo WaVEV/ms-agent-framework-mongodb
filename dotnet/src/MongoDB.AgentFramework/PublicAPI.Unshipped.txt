@@ -60,8 +60,6 @@ MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.<Clone>$() -> MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions!
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.AgentId.get -> string!
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.AgentId.init -> void
-MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.AutoCreateIndexes.get -> bool
-MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.AutoCreateIndexes.init -> void
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.ApplicationId.get -> string!
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.ApplicationId.init -> void
 MongoDB.AgentFramework.MongoDBAgentSessionStoreOptions.DefaultExpiration.get -> System.TimeSpan?
@@ -114,8 +112,6 @@ MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.<Clone>$() -> MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions!
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.AgentId.get -> string!
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.AgentId.init -> void
-MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.AutoCreateIndexes.get -> bool
-MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.AutoCreateIndexes.init -> void
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.ApplicationId.get -> string!
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.ApplicationId.init -> void
 MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions.Equals(MongoDB.AgentFramework.MongoDBChatHistoryProviderOptions? other) -> bool
@@ -187,8 +183,6 @@ MongoDB.AgentFramework.MongoDBCheckpointStore.SaveCheckpointAsync(string! sessio
 MongoDB.AgentFramework.MongoDBCheckpointStore.ValidateIndexesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBCheckpointStoreOptions
 MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.<Clone>$() -> MongoDB.AgentFramework.MongoDBCheckpointStoreOptions!
-MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.AutoCreateIndexes.get -> bool
-MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.AutoCreateIndexes.init -> void
 MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.ContinuationTokenSigningKey.get -> byte[]!
 MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.ContinuationTokenSigningKey.init -> void
 MongoDB.AgentFramework.MongoDBCheckpointStoreOptions.DefaultExpiration.get -> System.TimeSpan?
@@ -269,9 +263,6 @@ MongoDB.AgentFramework.MongoDBIndexStatus.Failed = 4 -> MongoDB.AgentFramework.M
 MongoDB.AgentFramework.MongoDBIndexStatus.Missing = 0 -> MongoDB.AgentFramework.MongoDBIndexStatus
 MongoDB.AgentFramework.MongoDBIndexStatus.Ready = 3 -> MongoDB.AgentFramework.MongoDBIndexStatus
 MongoDB.AgentFramework.MongoDBIndexStatus.ReadyNotQueryable = 2 -> MongoDB.AgentFramework.MongoDBIndexStatus
-MongoDB.AgentFramework.MongoDBIndexSetup
-static MongoDB.AgentFramework.MongoDBIndexSetup.EnsureAllAsync(MongoDB.AgentFramework.MongoDBChatHistoryProvider? history = null, MongoDB.AgentFramework.MongoDBAgentSessionStore? sessions = null, MongoDB.AgentFramework.MongoDBCheckpointStore? checkpoints = null, MongoDB.AgentFramework.MongoDBMemoryProvider? memory = null, MongoDB.AgentFramework.MongoDBRAGIndexManager? rag = null, bool waitForSearchIndexes = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
-static MongoDB.AgentFramework.MongoDBIndexSetup.ValidateAllAsync(MongoDB.AgentFramework.MongoDBChatHistoryProvider? history = null, MongoDB.AgentFramework.MongoDBAgentSessionStore? sessions = null, MongoDB.AgentFramework.MongoDBCheckpointStore? checkpoints = null, MongoDB.AgentFramework.MongoDBMemoryProvider? memory = null, MongoDB.AgentFramework.MongoDBRAGIndexManager? rag = null, bool requireReady = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBIntegrationException
 MongoDB.AgentFramework.MongoDBIntegrationException.MongoDBIntegrationException(string! message) -> void
 MongoDB.AgentFramework.MongoDBIntegrationException.MongoDBIntegrationException(string! message, System.Exception! innerException) -> void
@@ -348,8 +339,6 @@ MongoDB.AgentFramework.MongoDBMemoryProvider.State.StorageScope.get -> MongoDB.A
 MongoDB.AgentFramework.MongoDBMemoryProvider.StoreAsync(System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>! messages, MongoDB.AgentFramework.MongoDBMemoryScope! scope, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
 MongoDB.AgentFramework.MongoDBMemoryProvider.ValidateVectorSearchIndexAsync(bool requireReady = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBMemoryProviderOptions
-MongoDB.AgentFramework.MongoDBMemoryProviderOptions.AutoCreateIndexes.get -> bool
-MongoDB.AgentFramework.MongoDBMemoryProviderOptions.AutoCreateIndexes.set -> void
 MongoDB.AgentFramework.MongoDBMemoryProviderOptions.ContextPrompt.get -> string!
 MongoDB.AgentFramework.MongoDBMemoryProviderOptions.ContextPrompt.set -> void
 MongoDB.AgentFramework.MongoDBMemoryProviderOptions.Exact.get -> bool
@@ -454,8 +443,6 @@ MongoDB.AgentFramework.MongoDBRAGProvider.ValidateHybridSearchCapabilityAsync(bo
 MongoDB.AgentFramework.MongoDBRAGProvider.ValidateRerankCapabilityAsync(bool refresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBRAGProvider.ValidateSearchIndexAsync(bool requireReady = true, bool refresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 MongoDB.AgentFramework.MongoDBRAGProviderOptions
-MongoDB.AgentFramework.MongoDBRAGProviderOptions.AutoCreateIndexes.get -> bool
-MongoDB.AgentFramework.MongoDBRAGProviderOptions.AutoCreateIndexes.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.ChunkTextFieldName.get -> string!
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.ChunkTextFieldName.set -> void
 MongoDB.AgentFramework.MongoDBRAGProviderOptions.EnableReranking.get -> bool

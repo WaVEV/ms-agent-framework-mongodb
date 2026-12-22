@@ -1,5 +1,9 @@
 # .NET Workflow Checkpoint Store contract verification
 
+> **Dated (2026-12-02):** this page describes the Agent Framework 1.13.0 floor, the `[1.13.0, 1.17.0)` range
+> and the runtime version gate. Floors are now minimum-only on 1.28.0 and the gate was removed (L-021 to L-023 in
+> the [decision log](../../worklog.md); [`dotnet/AGENTS.md`](../../../dotnet/AGENTS.md)). Kept as background.
+
 This note records the primary-source, reflection-based verification performed
 on 2026-08-04 for [Workflow Checkpoint Store](../../spec/features/persistence.md)
 and slice 18 of the [implementation map](../../spec/implementation-map.md). The
@@ -24,7 +28,7 @@ guarantees a caller may rely on)?
 ## Resolved version
 
 `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj` pins
-`Microsoft.Agents.AI.Workflows` to the range `[1.13.0,1.29.0)` -- matching the
+`Microsoft.Agents.AI.Workflows` to the range `[1.13.0,1.17.0)` -- matching the
 already-verified `Microsoft.Agents.AI.Abstractions` range used by
 `MongoDBAgentSessionStore`. NuGet range resolution (verified in
 `obj/project.assets.json` after `dotnet restore`) selects the **lowest**
@@ -112,31 +116,6 @@ their signatures, and the no-cancellation/always-generated-ID constraints) is
 over both the installed 1.13.0 and the downloaded 1.16.0
 `Microsoft.Agents.AI.Workflows.dll`.
 
-## Re-verification at 1.28.0 (range widened to `[1.13.0,1.29.0)`)
-
-The contract was re-verified by reflection against the newest published
-`Microsoft.Agents.AI.Workflows` (1.28.0) before widening the range past the
-original `1.17.0` exclusive ceiling:
-
-- `JsonCheckpointStore` still exposes exactly the same three abstract methods
-  (`CreateCheckpointAsync`, `RetrieveCheckpointAsync`, `RetrieveIndexAsync`)
-  with identical signatures and the same no-cancellation/always-generated-ID
-  constraints.
-- The newer public `ICheckpointStore<T>` interface (which `JsonCheckpointStore`
-  implements as `ICheckpointStore<JsonElement>`) carries the same three members
-  -- it is an additional abstraction, not a changed contract.
-- The reference `FileSystemJsonCheckpointStore` still derives from
-  `JsonCheckpointStore`, confirming it remains the canonical extension point.
-- `CheckpointManager.GetLatestCheckpointAsync(string, CancellationToken)` --
-  which this store never depends on -- is **absent** again at 1.28.0 (it was
-  present only on some intermediate versions), confirming the decision to rely
-  on `RetrieveIndexAsync`'s ascending `sequence` ordering instead.
-
-Because the contract is unchanged, the exclusive ceiling was raised from
-`1.17.0` to `1.29.0` (one minor above the last verified version), and both the
-`PackageReference` range and `MongoDBCheckpointStore`'s two version constants
-were updated together.
-
 `CheckpointManager`, a separate public type layered over that contract, is
 **not** identical across the same range. Reflection over
 `CheckpointManager`'s exported methods found:
@@ -192,12 +171,12 @@ implementing the contract itself.
 
 Because this research is a point-in-time reflection sample, not a permanent
 guarantee, the package narrows `Microsoft.Agents.AI.Workflows` to the
-verified range `[1.13.0,1.29.0)` (the pinned floor through the verified
+verified range `[1.13.0,1.17.0)` (the pinned floor through the verified
 next-minor exclusive upper bound) in
 `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj`, and
 `MongoDBCheckpointStore` inspects the loaded `JsonCheckpointStore` assembly's
 version at construction, rejecting any resolved version outside
-`[1.13.0,1.29.0)` with a clear `MongoDBConfigurationException` naming the
+`[1.13.0,1.17.0)` with a clear `MongoDBConfigurationException` naming the
 detected and required versions. An internal `Func<Version>` constructor seam
 lets tests inject an out-of-range version without loading multiple real
 assemblies side by side. If this range is widened after re-verifying against

@@ -9,7 +9,7 @@ param(
     [string]$Mode = 'StablePair',
     [string]$ExactVersion,
     [string]$SupportedVersionRange,
-    [string]$ProjectPath = 'src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj',
+    [string]$ProjectPath = 'Directory.Packages.props',
     [string]$OutputDirectory = "artifacts/agent-framework-version-resolution",
     [string]$GitHubOutputPath = $env:GITHUB_OUTPUT
 )

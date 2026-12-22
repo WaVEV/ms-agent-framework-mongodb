@@ -1,6 +1,7 @@
 // Clean, isolated NuGet consumer smoke test (docs/spec/quality-release.md "NuGet install and runtime smoke tests
 // from the produced package, not project references"). Restored exclusively from the locally packed .nupkg (see
-// nuget.config and ../../scripts/verify-package.ps1), never from a ProjectReference to this repository's source.
+// nuget.config and ../../scripts/verify-agent-framework-compatibility.ps1), never from a ProjectReference to this
+// repository's source.
 //
 // Scope: construction only. There is no live, Search-capable MongoDB deployment available in this validation
 // environment (docs/spec/quality-release.md: "Real MongoDB integration tests still require suitable credentials
@@ -11,9 +12,9 @@
 // never calls a method that would perform network I/O (EnsureIndexesAsync, StoreAsync, SearchAsync, CreateAsync,
 // etc.); those remain covered by this repository's own skip-cleanly-without-credentials integration tests.
 //
-// This project multi-targets every TFM MongoDB.AgentFramework ships (net8.0/net9.0/net10.0); verify-package.ps1
-// runs `dotnet run -f <tfm>` once per TFM from the isolated packed-package cache so every shipped target is
-// proven to actually restore and run, not just compile.
+// This project multi-targets every TFM MongoDB.AgentFramework ships except net472 (net11.0/net10.0/net8.0);
+// verify-agent-framework-compatibility.ps1 runs `dotnet run -f net8.0` against a fresh consumer package cache,
+// proving the packed package actually restores and runs, not just compiles.
 #pragma warning disable MAAI001 // AIContextProvider is an evaluation-purposes-only API in this package version.
 
 using Microsoft.Extensions.AI;

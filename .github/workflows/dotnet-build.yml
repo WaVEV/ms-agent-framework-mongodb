@@ -1,0 +1,109 @@
+name: .NET build
+
+# Pull-request build for the .NET package, adapted from mongo-mevd-provider's Build.yml. Packaging, signing and
+# release run on Evergreen (dotnet/evergreen/); this workflow is the fast GitHub check. Credential-free: the
+# integration tests start their own Atlas Local container (MONGODB_URI stays unset).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dotnet/**"
+      - "python/tests/contracts/fixtures/**"
+      - ".github/workflows/dotnet-build.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "dotnet/**"
+      - "python/tests/contracts/fixtures/**"
+      - ".github/workflows/dotnet-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+concurrency:
+  group: dotnet-build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: dotnet
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The SDK comes from global.json and runs the net11.0 tests; the test projects also target net10.0 and net8.0.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: dotnet/global.json
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore ./MongoDB.AgentFramework.slnx
+
+      - name: Build
+        run: dotnet build ./MongoDB.AgentFramework.slnx --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test ./MongoDB.AgentFramework.slnx --configuration Release --no-build --filter "Category!=Integration" --logger "console;verbosity=normal" --blame-hang-timeout 10m --blame-hang-dump-type none
+
+      - name: Run integration tests
+        run: dotnet test ./MongoDB.AgentFramework.slnx --configuration Release --no-build --filter "Category=Integration" --logger "console;verbosity=normal" --blame-hang-timeout 10m --blame-hang-dump-type none
+
+      - name: Pack
+        run: dotnet pack ./src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj --configuration Release --no-build --output ./artifacts/packages --include-symbols -p:SymbolPackageFormat=snupkg
+
+      - name: Verify SourceLink
+        run: bash ./evergreen/verify-sourcelink.sh
+
+      - name: Upload NuGet packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-packages
+          if-no-files-found: error
+          path: |
+            dotnet/artifacts/packages/*.nupkg
+            dotnet/artifacts/packages/*.snupkg
+
+  # Windows coverage until the Evergreen project's Windows variant is live. On Windows the test project also targets
+  # net472 (NetFrameworkTfm, dotnet/tests/Directory.Build.props), so this is where the library's .NET Framework build
+  # is tested. Windows runners can't run the Linux-only Atlas Local image, so this job runs the unit tests only.
+  windows:
+    name: Windows unit tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: dotnet/global.json
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore ./MongoDB.AgentFramework.slnx
+
+      - name: Build
+        run: dotnet build ./MongoDB.AgentFramework.slnx --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test ./MongoDB.AgentFramework.slnx --configuration Release --no-build --filter "Category!=Integration" --logger "console;verbosity=normal" --blame-hang-timeout 10m --blame-hang-dump-type none

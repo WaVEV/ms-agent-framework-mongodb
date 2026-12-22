@@ -83,13 +83,12 @@ names, index names, or pipelines.
 MongoDB Search, Vector Search, and native hybrid RRF require a compatible
 deployment and pre-created indexes. Credentialed compatibility evidence is not
 available in this repository yet, so publication remains blocked. See the
-[Python compatibility evidence](docs/development/release/python-packaging.md),
-[.NET packaging evidence](docs/development/release/dotnet-packaging-release.md),
-[Python release checklist](docs/release/python-release-checklist.md), and
-[.NET release operations guide](docs/development/release/dotnet-release-operations.md).
+[Python compatibility evidence](docs/development/release/python-packaging.md)
+and the
+[Python release checklist](docs/release/python-release-checklist.md).
 Maintainers use the
-[Python release runbook](docs/release/python-release.md) and
-[.NET release operations guide](docs/development/release/dotnet-release-operations.md);
+[Python release runbook](docs/release/python-release.md) and the
+[.NET Evergreen release pipeline](dotnet/evergreen/README.md);
 the documented local rehearsals never publish.
 
 ## Development

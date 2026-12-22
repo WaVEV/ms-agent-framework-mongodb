@@ -22,12 +22,7 @@ public sealed class MongoDBRAGContractTests
             MongoDBRAGFilter.Or(
                 MongoDBRAGFilter.In("category", ["docs", "faq"]),
                 MongoDBRAGFilter.Range("published_at", minimum: 0, maximum: null)));
-        var state = new RAGCollectionState
-        {
-            // The empty-result path reports a missing index clearly; this filter-translation test returns no
-            // results, so it stubs a ready Vector Search index for the check to find.
-            SearchIndexes = [RAGIndexFixtures.ValidVectorIndex()],
-        };
+        var state = new RAGCollectionState();
         var options = new MongoDBRAGProviderOptions
         {
             SearchMode = mode,

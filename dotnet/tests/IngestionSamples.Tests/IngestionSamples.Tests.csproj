@@ -1,26 +1,30 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <IsPackable>false</IsPackable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.29.0)</AgentFrameworkVersion>
+    <!--
+      net11.0;net10.0 only: this project references samples/IngestionSamples, which is a single-TFM (net10.0)
+      sample, so the sample is not multi-targeted and there is no net8.0 test target here.
+    -->
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" Version="6.0.4" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
-    <!-- Explicit pins ensure compatibility runs validate the same two real Agent Framework dependencies used by
-         the package graph rather than allowing transitive range selection to mask a mismatch. -->
-    <PackageReference Include="Microsoft.Agents.AI.Abstractions" Version="$(AgentFrameworkVersion)" />
-    <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="$(AgentFrameworkVersion)" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="JunitXml.TestLogger" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- One source for the Atlas-local fixture and MongoTestEnvironment, compiled into this assembly too, so this
+         test process gets its own fixture and container (no shared test-support project needed for two files). -->
+    <Compile Include="..\MongoDB.AgentFramework.Tests\Infrastructure\*.cs" Link="Infrastructure\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,36 +1,152 @@
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace MongoDB.AgentFramework.Tests.RAG;
 
 /// <summary>
-/// Exercises live ANN, ENN, and FullText retrieval against a pre-provisioned MongoDB Atlas deployment. Index
-/// provisioning is out of scope for this slice (see <c>docs/development/rag/dotnet-rag-vector-search.md</c> and
-/// <c>docs/development/rag/dotnet-rag-full-text-search.md</c>), so unlike the Memory integration test this fixture
-/// cannot create its own Vector Search or Search index per run. Instead it targets a fixed, operator-provisioned
-/// collection and indexes (documented via <see cref="MongoIntegrationFactAttribute"/>) and only ever writes/deletes
-/// documents whose IDs carry a unique, test-owned prefix, so concurrent runs and the shared index definitions are
-/// unaffected.
+/// Exercises live ANN, ENN, FullText and HybridRrf retrieval against a real MongoDB deployment: the per-process
+/// Atlas-local container, or <c>MONGODB_URI</c> when set.
 /// </summary>
-public sealed class MongoDBRAGIntegrationTests
+/// <remarks>
+/// <para>
+/// By default each test provisions its own database, collection and indexes: it creates the collection, inserts its
+/// documents, creates the Vector Search and/or Search index through <see cref="MongoDBRAGIndexManager"/>, and waits
+/// for each index to be ready before querying. Building the index over documents that are already present means the
+/// documents are searchable as soon as the index is queryable.
+/// </para>
+/// <para>
+/// When any of <c>MONGODB_RAG_COLLECTION</c>, <c>MONGODB_RAG_VECTOR_INDEX</c> or <c>MONGODB_RAG_SEARCH_INDEX</c> is
+/// set, the tests instead target that operator-provisioned collection in <c>MONGODB_DATABASE</c> and its existing
+/// indexes (defaults <c>af_rag_dotnet_integration</c>, <c>agent_framework_rag_vector</c>,
+/// <c>agent_framework_rag_search</c>): they create no index, wait for the existing ones to be ready, and only ever
+/// write and delete documents whose IDs carry a unique, test-owned prefix.
+/// </para>
+/// </remarks>
+public sealed class MongoDBRAGIntegrationTests : IAsyncLifetime
 {
-    [MongoIntegrationFact]
+    private static readonly TimeSpan IndexReadyTimeout = TimeSpan.FromMinutes(2);
+
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // Only set for self-provisioned runs: a pre-provisioned database is never dropped.
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    private sealed record RagTarget(
+        string DatabaseName,
+        string CollectionName,
+        IMongoCollection<BsonDocument> Collection,
+        string VectorIndexName,
+        string SearchIndexName,
+        bool PreProvisioned);
+
+    private async Task<RagTarget> CreateTargetAsync(string testName)
+    {
+        string? collectionName = GetSetting("MONGODB_RAG_COLLECTION");
+        string? vectorIndexName = GetSetting("MONGODB_RAG_VECTOR_INDEX");
+        string? searchIndexName = GetSetting("MONGODB_RAG_SEARCH_INDEX");
+        bool preProvisioned = collectionName is not null || vectorIndexName is not null || searchIndexName is not null;
+
+        string databaseName = preProvisioned
+            ? GetSetting("MONGODB_DATABASE") ?? throw new InvalidOperationException(
+                "MONGODB_DATABASE must name the database that holds the pre-provisioned MONGODB_RAG_* collection " +
+                "and indexes.")
+            : _databaseName = MongoTestEnvironment.CreateDatabaseName(testName);
+        collectionName ??= "af_rag_dotnet_integration";
+
+        IMongoDatabase database = _client.GetDatabase(databaseName);
+        if (!preProvisioned)
+        {
+            await database.CreateCollectionAsync(collectionName);
+        }
+
+        return new RagTarget(
+            databaseName,
+            collectionName,
+            database.GetCollection<BsonDocument>(collectionName),
+            vectorIndexName ?? "agent_framework_rag_vector",
+            searchIndexName ?? "agent_framework_rag_search",
+            preProvisioned);
+    }
+
+    /// <summary>
+    /// Creates the requested indexes (self-provisioned runs only) after the test's documents are inserted, then waits
+    /// for each to be ready. A missing index fails here, fast and by name, instead of as an empty search result: Atlas
+    /// Search and Vector Search return no documents (not an error) for an index that does not exist.
+    /// </summary>
+    private static async Task ProvisionIndexesAsync(RagTarget target, bool vector, bool search)
+    {
+        MongoDBVectorSearchIndexDefinition? vectorDefinition = vector
+            ? new MongoDBVectorSearchIndexDefinition(
+                target.VectorIndexName,
+                "embedding",
+                vectorDimensions: 3,
+                similarity: "cosine",
+                filterFieldPaths: ["tenant_id"])
+            : null;
+        MongoDBSearchIndexDefinition? searchDefinition = search
+            ? new MongoDBSearchIndexDefinition(
+                target.SearchIndexName,
+                ["text"],
+                MongoDBRAGFilter.Equal("tenant_id", "tenant-a"))
+            : null;
+        await using var indexManager = new MongoDBRAGIndexManager(target.Collection, vectorDefinition, searchDefinition);
+
+        if (!target.PreProvisioned)
+        {
+            if (vector && search)
+            {
+                await indexManager.EnsureHybridAsync();
+            }
+            else if (vector)
+            {
+                await indexManager.EnsureVectorSearchIndexAsync();
+            }
+            else
+            {
+                await indexManager.EnsureSearchIndexAsync();
+            }
+        }
+
+        if (vector)
+        {
+            await indexManager.WaitUntilVectorSearchIndexReadyAsync(IndexReadyTimeout);
+        }
+
+        if (search)
+        {
+            await indexManager.WaitUntilSearchIndexReadyAsync(IndexReadyTimeout);
+        }
+    }
+
+    private static string? GetSetting(string name) =>
+        Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+    [Fact]
     [Trait("Category", "integration-rag")]
+    [Trait("Category", "Integration")]
     public async Task VectorAnnAndEnnSearchIsolateTenantsOnAPreProvisionedIndex()
     {
-        string? uri = Environment.GetEnvironmentVariable("MONGODB_URI");
-        string? databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE");
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_RAG_COLLECTION") ??
-            "af_rag_dotnet_integration";
-        string vectorIndexName = Environment.GetEnvironmentVariable("MONGODB_RAG_VECTOR_INDEX") ??
-            "agent_framework_rag_vector";
-        Assert.False(string.IsNullOrWhiteSpace(uri));
-        Assert.False(string.IsNullOrWhiteSpace(databaseName));
-
-        using var client = new MongoClient(uri!);
-        IMongoCollection<BsonDocument> collection = client
-            .GetDatabase(databaseName!)
-            .GetCollection<BsonDocument>(collectionName);
+        RagTarget target = await CreateTargetAsync(nameof(VectorAnnAndEnnSearchIsolateTenantsOnAPreProvisionedIndex));
+        string databaseName = target.DatabaseName;
+        string collectionName = target.CollectionName;
+        IMongoCollection<BsonDocument> collection = target.Collection;
+        string vectorIndexName = target.VectorIndexName;
         string prefix = $"af_rag_dotnet_test_{Guid.NewGuid():N}_";
         string tenantAId = $"{prefix}a";
         string tenantBId = $"{prefix}b";
@@ -42,8 +158,8 @@ public sealed class MongoDBRAGIntegrationTests
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "tenant-a"),
         };
         MongoDBRAGProvider provider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -61,8 +177,8 @@ public sealed class MongoDBRAGIntegrationTests
             TopK = 10,
         };
         await using MongoDBRAGProvider annReadinessProvider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -76,8 +192,8 @@ public sealed class MongoDBRAGIntegrationTests
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "tenant-a"),
         };
         await using MongoDBRAGProvider ennProvider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -90,8 +206,8 @@ public sealed class MongoDBRAGIntegrationTests
             TopK = 10,
         };
         await using MongoDBRAGProvider ennReadinessProvider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -115,6 +231,8 @@ public sealed class MongoDBRAGIntegrationTests
                     { "tenant_id", "tenant-b" },
                 },
             ]);
+
+            await ProvisionIndexesAsync(target, vector: true, search: false);
 
             // ANN readiness: poll independently of ENN, since $vectorSearch's approximate index and an ENN exact
             // scan can become consistent at different times after the same insert.
@@ -168,23 +286,6 @@ public sealed class MongoDBRAGIntegrationTests
         }
     }
 
-    internal sealed class MongoIntegrationFactAttribute : FactAttribute
-    {
-        public MongoIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-rag. " +
-                    "This fixture additionally requires an operator-provisioned collection " +
-                    "(MONGODB_RAG_COLLECTION, default 'af_rag_dotnet_integration') with a ready " +
-                    "3-dimension cosine Vector Search index (MONGODB_RAG_VECTOR_INDEX, default " +
-                    "'agent_framework_rag_vector') over its 'embedding' field, since index " +
-                    "provisioning is out of scope for this slice.";
-            }
-        }
-    }
-
     /// <summary>
     /// Bounded polling that repeatedly invokes <see cref="MongoDBRAGProvider.SearchAsync(string, CancellationToken)"/>
     /// until <paramref name="isReady"/> accepts its results or <paramref name="timeout"/> elapses. Atlas Search
@@ -220,8 +321,9 @@ public sealed class MongoDBRAGIntegrationTests
         {
             throw new TimeoutException(
                 $"Timed out after {timeout} waiting for the expected document(s) to become searchable for " +
-                $"query '{query}'. This indicates Atlas Search indexing lag exceeded the bounded poll window, " +
-                "not a MongoDBRAGProvider defect.");
+                $"query '{query}'. The index was already reported ready, so this indicates Atlas Search indexing " +
+                "lag exceeded the bounded poll window or the documents do not match the index definition, not a " +
+                "MongoDBRAGProvider defect.");
         }
     }
 
@@ -239,23 +341,16 @@ public sealed class MongoDBRAGIntegrationTests
             timeout,
             pollInterval);
 
-    [MongoIntegrationFact]
+    [Fact]
     [Trait("Category", "integration-rag-search")]
+    [Trait("Category", "Integration")]
     public async Task FullTextSearchIsolatesTenantsOnAPreProvisionedIndex()
     {
-        string? uri = Environment.GetEnvironmentVariable("MONGODB_URI");
-        string? databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE");
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_RAG_COLLECTION") ??
-            "af_rag_dotnet_integration";
-        string searchIndexName = Environment.GetEnvironmentVariable("MONGODB_RAG_SEARCH_INDEX") ??
-            "agent_framework_rag_search";
-        Assert.False(string.IsNullOrWhiteSpace(uri));
-        Assert.False(string.IsNullOrWhiteSpace(databaseName));
-
-        using var client = new MongoClient(uri!);
-        IMongoCollection<BsonDocument> collection = client
-            .GetDatabase(databaseName!)
-            .GetCollection<BsonDocument>(collectionName);
+        RagTarget target = await CreateTargetAsync(nameof(FullTextSearchIsolatesTenantsOnAPreProvisionedIndex));
+        string databaseName = target.DatabaseName;
+        string collectionName = target.CollectionName;
+        IMongoCollection<BsonDocument> collection = target.Collection;
+        string searchIndexName = target.SearchIndexName;
         string prefix = $"af_rag_dotnet_test_{Guid.NewGuid():N}_";
         string tenantAId = $"{prefix}a";
         string tenantBId = $"{prefix}b";
@@ -267,7 +362,7 @@ public sealed class MongoDBRAGIntegrationTests
             TopK = 10,
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "tenant-a"),
         };
-        await using MongoDBRAGProvider provider = new(client, databaseName!, collectionName, options);
+        await using MongoDBRAGProvider provider = new(_client, databaseName, collectionName, options);
 
         // No MandatoryFilter: used only to independently confirm both tenant documents are searchable at all
         // before the tenant-A-scoped provider's exclusion of tenant B is asserted below. Without this, that
@@ -280,7 +375,7 @@ public sealed class MongoDBRAGIntegrationTests
             SearchTextFieldNames = ["text"],
             TopK = 10,
         };
-        await using MongoDBRAGProvider readinessProvider = new(client, databaseName!, collectionName, readinessOptions);
+        await using MongoDBRAGProvider readinessProvider = new(_client, databaseName, collectionName, readinessOptions);
         try
         {
             await collection.InsertManyAsync(
@@ -298,6 +393,8 @@ public sealed class MongoDBRAGIntegrationTests
                     { "tenant_id", "tenant-b" },
                 },
             ]);
+
+            await ProvisionIndexesAsync(target, vector: false, search: true);
 
             await PollUntilSearchableAsync(
                 readinessProvider,
@@ -329,25 +426,17 @@ public sealed class MongoDBRAGIntegrationTests
         }
     }
 
-    [MongoIntegrationFact]
+    [Fact]
     [Trait("Category", "integration-rag-hybrid")]
+    [Trait("Category", "Integration")]
     public async Task HybridRrfSearchIsolatesTenantsOnPreProvisionedIndexes()
     {
-        string? uri = Environment.GetEnvironmentVariable("MONGODB_URI");
-        string? databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE");
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_RAG_COLLECTION") ??
-            "af_rag_dotnet_integration";
-        string vectorIndexName = Environment.GetEnvironmentVariable("MONGODB_RAG_VECTOR_INDEX") ??
-            "agent_framework_rag_vector";
-        string searchIndexName = Environment.GetEnvironmentVariable("MONGODB_RAG_SEARCH_INDEX") ??
-            "agent_framework_rag_search";
-        Assert.False(string.IsNullOrWhiteSpace(uri));
-        Assert.False(string.IsNullOrWhiteSpace(databaseName));
-
-        using var client = new MongoClient(uri!);
-        IMongoCollection<BsonDocument> collection = client
-            .GetDatabase(databaseName!)
-            .GetCollection<BsonDocument>(collectionName);
+        RagTarget target = await CreateTargetAsync(nameof(HybridRrfSearchIsolatesTenantsOnPreProvisionedIndexes));
+        string databaseName = target.DatabaseName;
+        string collectionName = target.CollectionName;
+        IMongoCollection<BsonDocument> collection = target.Collection;
+        string vectorIndexName = target.VectorIndexName;
+        string searchIndexName = target.SearchIndexName;
         string prefix = $"af_rag_dotnet_test_{Guid.NewGuid():N}_";
         string tenantAId = $"{prefix}a";
         string tenantBId = $"{prefix}b";
@@ -370,7 +459,7 @@ public sealed class MongoDBRAGIntegrationTests
             TopK = 10,
         };
         await using MongoDBRAGProvider vectorReadinessProvider = new(
-            client, databaseName!, collectionName, new RecordingEmbeddingGenerator(), 3, vectorReadinessOptions);
+            _client, databaseName, collectionName, new RecordingEmbeddingGenerator(), 3, vectorReadinessOptions);
         var textReadinessOptions = new MongoDBRAGProviderOptions
         {
             SearchMode = MongoDBSearchMode.FullText,
@@ -379,7 +468,7 @@ public sealed class MongoDBRAGIntegrationTests
             TopK = 10,
         };
         await using MongoDBRAGProvider textReadinessProvider = new(
-            client, databaseName!, collectionName, textReadinessOptions);
+            _client, databaseName, collectionName, textReadinessOptions);
 
         var hybridOptions = new MongoDBRAGProviderOptions
         {
@@ -391,14 +480,7 @@ public sealed class MongoDBRAGIntegrationTests
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "tenant-a"),
         };
         await using MongoDBRAGProvider hybridProvider = new(
-            client, databaseName!, collectionName, new RecordingEmbeddingGenerator(), 3, hybridOptions);
-
-        // Explicit, strict (requireReady: true) capability validation ahead of any retrieval: proves both the
-        // Vector Search and Search indexes exist and are READY/queryable up front, rather than only ever
-        // discovering a misconfigured deployment implicitly as a side effect of the first SearchAsync call below
-        // (SearchAsync also validates internally, but this asserts the seam directly per rag.md's capability
-        // matrix).
-        await hybridProvider.ValidateHybridSearchCapabilityAsync(requireReady: true, refresh: true);
+            _client, databaseName, collectionName, new RecordingEmbeddingGenerator(), 3, hybridOptions);
 
         // A dedicated, non-tenant-filtered pair of Hybrid providers with opposite weight configurations, used
         // below to prove ordering is genuinely weight-sensitive rather than incidental: vectorMatchId's embedding
@@ -418,8 +500,8 @@ public sealed class MongoDBRAGIntegrationTests
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "weight-fixture"),
         };
         await using MongoDBRAGProvider vectorHeavyProvider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator { EmbeddingFactory = weightEmbeddingFactory },
             3,
@@ -436,8 +518,8 @@ public sealed class MongoDBRAGIntegrationTests
             MandatoryFilter = MongoDBRAGFilter.Equal("tenant_id", "weight-fixture"),
         };
         await using MongoDBRAGProvider textHeavyProvider = new(
-            client,
-            databaseName!,
+            _client,
+            databaseName,
             collectionName,
             new RecordingEmbeddingGenerator { EmbeddingFactory = weightEmbeddingFactory },
             3,
@@ -479,6 +561,15 @@ public sealed class MongoDBRAGIntegrationTests
                     { "tenant_id", "weight-fixture" },
                 },
             ]);
+
+            await ProvisionIndexesAsync(target, vector: true, search: true);
+
+            // Explicit, strict (requireReady: true) capability validation ahead of any retrieval: proves both the
+            // Vector Search and Search indexes exist and are READY/queryable up front, rather than only ever
+            // discovering a misconfigured deployment implicitly as a side effect of the first SearchAsync call below
+            // (SearchAsync also validates internally, but this asserts the seam directly per rag.md's capability
+            // matrix).
+            await hybridProvider.ValidateHybridSearchCapabilityAsync(requireReady: true, refresh: true);
 
             await PollUntilSearchableAsync(
                 vectorReadinessProvider,

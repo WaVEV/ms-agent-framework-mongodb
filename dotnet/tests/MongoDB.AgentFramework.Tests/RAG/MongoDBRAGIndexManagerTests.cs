@@ -336,12 +336,12 @@ public sealed class MongoDBRAGIndexManagerTests
     public async Task EnsureHybridSharesOneOverallDeadlineAcrossBothIndexesInsteadOfDoublingIt()
     {
         // The Vector Search index transitions BUILDING -> BUILDING -> READY, consuming most of the shared
-        // 600ms budget via WaitUntilReadyAsync's exponential-backoff delays (~150ms then ~300ms, using the
-        // 150ms pollInterval). The Search index is (and stays) structurally compatible but perpetually
+        // 3000ms budget via WaitUntilReadyAsync's exponential-backoff delays (~750ms then ~1500ms, using the
+        // 750ms pollInterval; the budget is wide because the Windows CI hosts stall for hundreds of ms, R-056). The Search index is (and stays) structurally compatible but perpetually
         // BUILDING, so it can never itself become ready -- it must time out against whatever sliver of the
-        // 600ms shared deadline remains after the Vector Search index's wait, not a fresh, independent 600ms of
+        // 600ms shared deadline remains after the Vector Search index's wait, not a fresh, independent 3000ms of
         // its own. Before the fix, each Ensure*SearchIndexAsync call received the full 600ms independently, so
-        // the overall call would take close to 1200ms; the fix bounds it near 600ms total.
+        // the overall call would take close to 6000ms; the fix bounds it near 3000ms total.
         BsonDocument vectorBuilding = RAGIndexFixtures.ValidVectorIndex("facade_vector");
         vectorBuilding["status"] = "BUILDING";
         vectorBuilding["queryable"] = false;
@@ -370,19 +370,19 @@ public sealed class MongoDBRAGIndexManagerTests
         MongoDBTimeoutException exception = await Assert.ThrowsAsync<MongoDBTimeoutException>(
             () => manager.EnsureHybridAsync(
                 waitUntilReady: true,
-                timeout: TimeSpan.FromMilliseconds(600),
-                pollInterval: TimeSpan.FromMilliseconds(150)));
+                timeout: TimeSpan.FromMilliseconds(3000),
+                pollInterval: TimeSpan.FromMilliseconds(750)));
         stopwatch.Stop();
 
         Assert.Contains("facade_search", exception.Message);
-        // Fixed behavior: ~450ms for the Vector Search index's wait (two backoff delays: 150ms + 300ms) plus
-        // whatever sliver of the 600ms shared budget remains (~150ms) for the Search index's wait -> ~600ms
-        // total. Pre-fix behavior: the Search index would instead receive a second, independent 600ms budget on
-        // top of the Vector Search index's ~450ms -> ~1050ms total. 850ms comfortably separates the two while
+        // Fixed behavior: ~2250ms for the Vector Search index's wait (two backoff delays: 750ms + 1500ms) plus
+        // whatever sliver of the 3000ms shared budget remains (~750ms) for the Search index's wait -> ~3000ms
+        // total. Pre-fix behavior: the Search index would instead receive a second, independent 3000ms budget on
+        // top of the Vector Search index's ~2250ms -> ~5250ms total. 4250ms comfortably separates the two while
         // tolerating ordinary CI scheduling jitter.
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromMilliseconds(850),
-            $"Expected the shared deadline to bound total wall-clock time near the single {600}ms budget, but took {stopwatch.Elapsed}.");
+            stopwatch.Elapsed < TimeSpan.FromMilliseconds(4250),
+            $"Expected the shared deadline to bound total wall-clock time near the single {3000}ms budget, but took {stopwatch.Elapsed}.");
     }
 
     [Fact]
@@ -573,7 +573,7 @@ public sealed class MongoDBRAGIndexManagerTests
 
         MongoDBTimeoutException exception = await Assert.ThrowsAsync<MongoDBTimeoutException>(
             () => manager.WaitUntilVectorSearchIndexReadyAsync(
-                timeout: TimeSpan.FromMilliseconds(20),
+                timeout: TimeSpan.FromMilliseconds(300),
                 pollInterval: TimeSpan.FromMilliseconds(1)));
 
         Assert.IsAssignableFrom<MongoDBIndexException>(exception.InnerException);

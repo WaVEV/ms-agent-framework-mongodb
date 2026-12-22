@@ -346,7 +346,7 @@ public sealed class MongoDBMemoryIndexManagerTests
 
         MongoDBTimeoutException exception = await Assert.ThrowsAsync<MongoDBTimeoutException>(
             () => manager.WaitUntilReadyAsync(
-                timeout: TimeSpan.FromMilliseconds(20),
+                timeout: TimeSpan.FromMilliseconds(300),
                 pollInterval: TimeSpan.FromMilliseconds(1)));
 
         Assert.IsAssignableFrom<MongoDBIndexException>(exception.InnerException);

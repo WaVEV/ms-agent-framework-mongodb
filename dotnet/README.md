@@ -4,20 +4,8 @@
 
 ## Status
 
-For local non-publishing builds, dynamic Agent Framework compatibility reports,
-version promotion, and protected release configuration, see the
-[.NET release operations guide](../docs/development/release/dotnet-release-operations.md).
-Every push to `build/dotnet-packaging-release` automatically runs the complete
-credential-free readiness/security/SBOM surface and requests protected
-integration approval. A .NET manifest change merged to `main` automatically
-coordinates immutable tagging and credential-free release evidence, but cannot
-publish while the governance approval described below remains unset.
-
 The package version is a **pre-1.0 preview** (`0.1.0-preview.*`). The public
-API surface, package metadata, symbols/SourceLink, and packaging pipeline are
-implemented and verified; see the
-[.NET packaging and release engineering guide](../docs/development/release/dotnet-packaging-release.md)
-for exactly what has been validated and what has not.
+API surface, package metadata, and symbols/SourceLink are implemented.
 
 | Area | Packaging readiness | Notes |
 | --- | --- | --- |
@@ -26,19 +14,12 @@ for exactly what has been validated and what has not.
 | RAG (Vector/FullText/HybridRrf) | Packageable | See [RAG contracts, typed filters, Vector Search (ANN/ENN), FullText, and HybridRrf](#rag-contracts-typed-filters-vector-search-annenn-fulltext-and-hybridrrf) below. |
 | Index Management | Packageable | See [Index Management](#index-management) below. |
 | Workflow Checkpoint Store | Packageable, complete | Derives from the real public `JsonCheckpointStore` extension point; see [Workflow Checkpoint Store](#workflow-checkpoint-store) below. |
-| Session Store | **Compatibility-blocked, non-1.0-complete** | No public session-hosting persistence contract exists yet upstream; see [Session Store](#session-store) below. |
+| Session Store | Packageable | Facade over the public `AIAgent` session-serialization surface; MAF 1.28 provides `AgentSessionStore` and adopting it is tracked as R-045. See [Session Store](#session-store) below. |
 
-Because Session Store cannot yet implement a real framework interface, this
-package **cannot claim a 1.0 release** even though every other area is
-packageable. 1.0 is gated on an upstream Agent Framework session-hosting
-contract becoming public, not on anything in this repository.
+## Supported frameworks
 
-Publishing governance (release owner identity, security contact, support
-channel, and NuGet package/organization ownership) is tracked in
-[ADR 0013](../docs/decisions/0013-establish-project-and-publishing-governance.md),
-which remains `proposed`, not `accepted`. No package version described in this
-README has been published to NuGet.org, and no `dotnet-v*` tag has been
-created.
+The package targets `net11.0`, `net10.0`, `net8.0` and `net472` (.NET Framework 4.7.2 and later). There is no
+.NET Standard target: `MongoDB.Driver` 3.x does not ship one that this package could use.
 
 ## Semantic Memory
 
@@ -125,8 +106,8 @@ sample rather than reporting an empty recall as success. It leaves the
 configured collection intact; remove that collection when finished only if it
 is dedicated to the sample. The MongoDB principal therefore needs collection
 read/write and Search index-management privileges. See the
-[.NET Memory developer guide](../docs/development/memory/dotnet-memory.md) and
-[implementation specifications](../docs/spec/README.md).
+[.NET Memory developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/memory/dotnet-memory.md) and
+[implementation specifications](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/spec/README.md).
 
 See [Status](#status) above for packaging readiness and publishing blockers.
 
@@ -195,21 +176,18 @@ Optional variables are `MONGODB_HISTORY_COLLECTION`,
 `MONGODB_HISTORY_APPLICATION_ID`, `MONGODB_HISTORY_AGENT_ID`, and
 `MONGODB_HISTORY_SESSION_ID`. Set `MONGODB_HISTORY_CLEAR=true` only when the
 sample's authorized session should be removed. See the
-[.NET Chat History developer guide](../docs/development/history/dotnet-history.md).
+[.NET Chat History developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/history/dotnet-history.md).
 
 ## Session Store
 
-`Microsoft.Agents.AI.Abstractions` (verified 1.13.0 through 1.28.0; see
-[contract verification](../docs/development/persistence/dotnet-contract-research.md))
-exposes no public session-hosting persistence contract, so
-`MongoDBAgentSessionStore` is a **compatibility-blocked, non-1.0-complete**
-facade over the public `AIAgent.SerializeSessionAsync`/`DeserializeSessionAsync`
-serialization surface rather than an implementation of a framework interface --
-there is none to implement yet. Every constructor validates the resolved
-`Microsoft.Agents.AI.Abstractions` assembly version against the verified range
-`[1.13.0, 1.29.0)` and fails closed (`MongoDBConfigurationException`) for any
-other resolved version, and the `PackageReference` itself is pinned to that
-same range.
+`Microsoft.Agents.AI.Abstractions` (tested at MAF 1.28; see
+[contract verification](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-contract-research.md))
+provides a public (experimental) `AgentSessionStore` from MAF 1.22.0.
+`MongoDBAgentSessionStore` is currently a facade over the public
+`AIAgent.SerializeSessionAsync`/`DeserializeSessionAsync` serialization surface;
+deriving it from `AgentSessionStore` is tracked as R-045. The package depends
+on Agent Framework 1.28.0 or later; there is no upper bound and no runtime
+version check.
 
 ```csharp
 await using var store = new MongoDBAgentSessionStore(
@@ -268,7 +246,7 @@ supported markers. A scoped record that exists but carries an incompatible
 marker is detected read-only, before any mutation is attempted, and raises a
 migration exception distinct from a not-found result or a compare-and-swap
 conflict; see the
-[.NET Session Store migration guide](../docs/development/persistence/dotnet-session-store-migration.md)
+[.NET Session Store migration guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-session-store-migration.md)
 for the required manual remediation (there is no automated migration).
 
 Injected clients, databases, and collections remain caller-owned; only a
@@ -288,27 +266,24 @@ Optional variables are `MONGODB_SESSION_COLLECTION`,
 authorized session should be removed. The MongoDB principal needs collection
 read/write privileges, plus index-management privileges to run
 `EnsureIndexesAsync`. No Python Session Store exists yet; see the
-[implementation map](../docs/spec/implementation-map.md) for cross-language
+[implementation map](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/spec/implementation-map.md) for cross-language
 sequencing. See the
-[.NET Session Store developer guide](../docs/development/persistence/dotnet-session-store.md),
+[.NET Session Store developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-session-store.md),
 the
-[.NET Session Store contract verification](../docs/development/persistence/dotnet-contract-research.md),
+[.NET Session Store contract verification](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-contract-research.md),
 and the
-[.NET Session Store migration guide](../docs/development/persistence/dotnet-session-store-migration.md).
+[.NET Session Store migration guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-session-store-migration.md).
 
 
 ## Workflow Checkpoint Store
 
-`Microsoft.Agents.AI.Workflows` (verified 1.13.0 through 1.28.0; see
-[contract verification](../docs/development/persistence/dotnet-checkpoint-contract-research.md))
+`Microsoft.Agents.AI.Workflows` (tested at MAF 1.28; see
+[contract verification](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-checkpoint-contract-research.md))
 publishes a real public checkpoint-storage extension point,
 `Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore`, and
 `MongoDBCheckpointStore` derives from it directly and implements all three
-required abstract hooks. Every constructor validates the resolved
-`Microsoft.Agents.AI.Workflows` assembly version against the verified range
-`[1.13.0, 1.29.0)` and fails closed (`MongoDBConfigurationException`) for any
-other resolved version, and the `PackageReference` itself is pinned to that
-same range.
+required abstract hooks. The package depends on Agent Framework 1.28.0 or
+later; there is no upper bound and no runtime version check.
 
 ```csharp
 byte[] signingKey = Convert.FromBase64String(
@@ -409,7 +384,7 @@ Every save/load/delete filter also requires the stored document's
 checkpoint that exists but carries an incompatible marker is detected
 read-only, before any mutation is attempted, and raises a migration
 exception; see the
-[.NET Workflow Checkpoint Store migration guide](../docs/development/persistence/dotnet-checkpoint-store-migration.md)
+[.NET Workflow Checkpoint Store migration guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-checkpoint-store-migration.md)
 for the required manual remediation (there is no automated migration).
 
 Injected clients, databases, and collections remain caller-owned; only a
@@ -435,13 +410,13 @@ sequence-counter document), plus index-management privileges to run
 `EnsureIndexesAsync`, and the target deployment must support multi-document
 transactions (a replica set, sharded cluster, or `mongos`). No Python
 Workflow Checkpoint Store exists yet; see the
-[implementation map](../docs/spec/implementation-map.md) for cross-language
+[implementation map](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/spec/implementation-map.md) for cross-language
 sequencing. See the
-[.NET Workflow Checkpoint Store developer guide](../docs/development/persistence/dotnet-checkpoint-store.md),
+[.NET Workflow Checkpoint Store developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-checkpoint-store.md),
 the
-[.NET Workflow Checkpoint Store contract verification](../docs/development/persistence/dotnet-checkpoint-contract-research.md),
+[.NET Workflow Checkpoint Store contract verification](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-checkpoint-contract-research.md),
 and the
-[.NET Workflow Checkpoint Store migration guide](../docs/development/persistence/dotnet-checkpoint-store-migration.md).
+[.NET Workflow Checkpoint Store migration guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/persistence/dotnet-checkpoint-store-migration.md).
 
 
 
@@ -560,10 +535,10 @@ HybridRrf additionally requires a MongoDB 8.0+ deployment):
 dotnet run --project samples\RAGQuickstart\RAGQuickstart.csproj
 ```
 
-See the [.NET RAG contracts developer guide](../docs/development/rag/dotnet-rag.md), the
-[.NET Vector RAG developer guide](../docs/development/rag/dotnet-rag-vector-search.md), the
-[.NET FullText RAG developer guide](../docs/development/rag/dotnet-rag-full-text-search.md), and the
-[.NET HybridRrf RAG developer guide](../docs/development/rag/dotnet-rag-hybrid-rrf.md) for the full public
+See the [.NET RAG contracts developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/rag/dotnet-rag.md), the
+[.NET Vector RAG developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/rag/dotnet-rag-vector-search.md), the
+[.NET FullText RAG developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/rag/dotnet-rag-full-text-search.md), and the
+[.NET HybridRrf RAG developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/rag/dotnet-rag-hybrid-rrf.md) for the full public
 surface, pipeline shape, and deferred work.
 
 ## Index Management
@@ -574,7 +549,7 @@ surface, pipeline shape, and deferred work.
 or connection string without requiring a provider or an embedding generator. They exist to keep the "provisioner"
 role (creating, updating, waiting for, and dropping indexes) operationally and privilege-separate from the
 "runtime" role a running provider plays (ADR
-[0006](../docs/decisions/0006-make-index-provisioning-explicit.md)/[0016](../docs/decisions/0016-keep-index-facades-in-runtime-packages.md)):
+[0006](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/decisions/0006-make-index-provisioning-explicit.md)/[0016](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/decisions/0016-keep-index-facades-in-runtime-packages.md)):
 
 ```csharp
 var definition = new MongoDBVectorSearchIndexDefinition(
@@ -612,26 +587,6 @@ ever need collection read/write/aggregate plus Search query permissions -- never
 identity that runs the `Ensure*`/`Update*`/`Drop*` calls, typically as a deployment-pipeline step. Exact
 built-in/custom MongoDB roles must still be verified against the target deployment before package publication.
 
-**First-run and development setup.** Every provider also supports an opt-in `AutoCreateIndexes` option (default
-`false`) that creates the provider's collection (when missing) and the indexes its configuration requires on first
-use -- so a developer can go from an empty database to a working agent without hand-provisioning indexes. It is
-strictly opt-in and intended for development; production deployments should keep index provisioning explicit and
-separately privileged as above. Every index Ensure/Create path (the facades, `EnsureVectorSearchIndexAsync`, and the
-History/Session/Checkpoint `EnsureIndexesAsync`) creates the backing collection first, so setup no longer fails on a
-brand-new database. When `AutoCreateIndexes` is off, a Memory or RAG query against a missing Vector Search/Search
-index no longer returns empty results silently: the empty-result path confirms the index exists and raises a clear
-`MongoDBIndexMissingException` instead (with `AutoCreateIndexes` on, it logs a warning once). For a single startup
-step spanning several providers, `MongoDBIndexSetup.EnsureAllAsync(...)` provisions and
-`MongoDBIndexSetup.ValidateAllAsync(...)` validates every configured provider's indexes at once:
-
-```csharp
-// One call at startup: provision everything the app uses (development), or validate-only (production gate).
-await MongoDBIndexSetup.EnsureAllAsync(history: history, sessions: sessions, memory: memory, rag: ragIndexManager,
-    waitForSearchIndexes: true);
-await MongoDBIndexSetup.ValidateAllAsync(history: history, sessions: sessions, checkpoints: checkpoints,
-    memory: memory, rag: ragIndexManager);
-```
-
 Run the sample after setting `MONGODB_URI` and `MONGODB_DATABASE` (optionally `MONGODB_MEMORY_COLLECTION` and
 `MONGODB_RAG_COLLECTION`):
 
@@ -641,7 +596,7 @@ dotnet run --project samples\IndexManagementQuickstart\IndexManagementQuickstart
 
 The sample constructs separate provisioner and runtime facade instances side by side over both a Memory Vector
 Search index and a RAG Hybrid (Vector Search + Search) index pair, then drops all three indexes at the end. See the
-[.NET Index Management developer guide](../docs/development/index-management/dotnet-index-management.md).
+[.NET Index Management developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/index-management/dotnet-index-management.md).
 
 ## Ingestion samples (sample-only, not part of the runtime package)
 
@@ -696,4 +651,4 @@ With `--keep-data`, the deletion-demonstration runs are also skipped so no exist
 `ParentDocumentRetriever`, and cleans up its own data unless `--keep-data` is passed; it always drops the temporary
 index only if this run created it. Both samples require collection read/write and Search index-management privileges, and use a deterministic
 demonstration embedding generator; replace it for any real embedding model. See the
-[.NET Ingestion samples developer guide](../docs/development/ingestion/dotnet-ingestion-samples.md).
+[.NET Ingestion samples developer guide](https://github.com/mongodb/mongo-maf-provider/blob/main/docs/development/ingestion/dotnet-ingestion-samples.md).

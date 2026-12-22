@@ -9,6 +9,9 @@ informed: [Contributors]
 
 # Include Session Store and Workflow Checkpoint Store
 
+> **.NET status (2026-12-02):** Revised for .NET by R-045 (MAF now ships a public `AgentSessionStore`) and by L-022,
+> which removed the stores' runtime framework-version gate (D4). Still stands for Python.
+
 ## Context and Problem Statement
 
 Applications need complete agent-session persistence and resumable workflow checkpoints in addition to semantic

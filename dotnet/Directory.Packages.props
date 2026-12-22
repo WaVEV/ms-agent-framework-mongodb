@@ -1,0 +1,48 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Dependency policy (D3, dotnet/AGENTS.md "Dependencies"): every runtime dependency is a bare version, which NuGet
+      treats as a minimum with no upper bound. The floor is the oldest version we compile and test against, and what
+      apps get by default. Each floor is a property so the weekly compatibility workflow
+      (dotnet/scripts/verify-agent-framework-compatibility.ps1) can restore, build and test against the latest
+      versions with -p:AgentFrameworkVersion=<version>, -p:ExtensionsAIVersion=<version> and so on, without editing
+      this file. A plain restore, build or pack uses the floors below.
+    -->
+    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">1.28.0</AgentFrameworkVersion>
+    <ExtensionsAIVersion Condition="'$(ExtensionsAIVersion)' == ''">10.11.0</ExtensionsAIVersion>
+    <ExtensionsLoggingVersion Condition="'$(ExtensionsLoggingVersion)' == ''">10.0.13</ExtensionsLoggingVersion>
+    <MongoDBDriverVersion Condition="'$(MongoDBDriverVersion)' == ''">3.14.1</MongoDBDriverVersion>
+    <!--
+      net472 only: the BCL packages the library compiles against on .NET Framework, at the versions
+      Microsoft.Agents.AI.Abstractions/Workflows 1.28.0 depend on for net472 (their nuspecs). Floors and
+      overridable like the others, so the weekly run can raise them with MEAI/Logging (which need newer ones).
+      System.Text.Json is a direct reference on every TFM and, with Microsoft.Bcl.AsyncInterfaces (which it requires at the same
+      version), sits at 10.0.16 for GHSA-jhxf-6qff-p2jg (L-048), above what MAF needs.
+    -->
+    <BclAsyncInterfacesVersion Condition="'$(BclAsyncInterfacesVersion)' == ''">10.0.16</BclAsyncInterfacesVersion>
+    <SystemTextJsonVersion Condition="'$(SystemTextJsonVersion)' == ''">10.0.16</SystemTextJsonVersion>
+    <TasksExtensionsVersion Condition="'$(TasksExtensionsVersion)' == ''">4.6.3</TasksExtensionsVersion>
+    <DiagnosticSourceVersion Condition="'$(DiagnosticSourceVersion)' == ''">10.0.13</DiagnosticSourceVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Agents.AI.Abstractions" Version="$(AgentFrameworkVersion)" />
+    <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="$(AgentFrameworkVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="$(ExtensionsAIVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(ExtensionsLoggingVersion)" />
+    <PackageVersion Include="MongoDB.Driver" Version="$(MongoDBDriverVersion)" />
+    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="$(BclAsyncInterfacesVersion)" />
+    <PackageVersion Include="System.Text.Json" Version="$(SystemTextJsonVersion)" />
+    <PackageVersion Include="System.Threading.Tasks.Extensions" Version="$(TasksExtensionsVersion)" />
+    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="$(DiagnosticSourceVersion)" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
+    <PackageVersion Include="xunit.v3" Version="3.2.2" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageVersion Include="JunitXml.TestLogger" Version="7.1.0" />
+    <PackageVersion Include="coverlet.collector" Version="6.0.4" />
+    <PackageVersion Include="Testcontainers" Version="4.17.0" />
+    <!-- Test-only, net472 only: Testcontainers -> SSH.NET 2026.0.0 -> Microsoft.Bcl.Cryptography 10.0.10 (GHSA-jhxf-6qff-p2jg, L-049). Referenced directly in the test project to lift it; 10.0.16 is the first patched 10.x. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageVersion Include="System.Reflection.DispatchProxy" Version="4.8.2" />
+  </ItemGroup>
+</Project>

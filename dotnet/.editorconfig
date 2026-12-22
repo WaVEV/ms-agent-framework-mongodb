@@ -1,0 +1,4 @@
+# Top-most EditorConfig file for the .NET package. `root = true` stops editors and analyzers
+# climbing to any .editorconfig above `dotnet/`; more specific files (e.g. src/.editorconfig)
+# layer on top of this one.
+root = true

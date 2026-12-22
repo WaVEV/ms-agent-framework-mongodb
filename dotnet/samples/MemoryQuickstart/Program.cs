@@ -23,12 +23,6 @@ await using var memory = new MongoDBMemoryProvider(
             applicationId: "quickstart",
             userId: "user-123")));
 
-// Index provisioning works on a brand-new database: EnsureVectorSearchIndexAsync creates the Memory collection
-// when it does not exist yet, so no separate collection-creation step (or first write) is needed. For pure
-// development you can instead set MongoDBMemoryProviderOptions.AutoCreateIndexes and skip this call entirely --
-// the provider then provisions the collection and index on first use. To validate every configured provider's
-// indexes in one call at startup, use MongoDBIndexSetup.EnsureAllAsync/ValidateAllAsync.
-await memory.EnsureVectorSearchIndexAsync(waitUntilReady: true);
 var storageScope = new MongoDBMemoryScope(
     applicationId: "quickstart",
     userId: "user-123",
@@ -37,6 +31,7 @@ var retrievalScope = new MongoDBMemoryScope(applicationId: "quickstart", userId:
 await memory.StoreAsync(
     [new ChatMessage(ChatRole.User, "I prefer blue.")],
     storageScope);
+await memory.EnsureVectorSearchIndexAsync(waitUntilReady: true);
 IReadOnlyList<MongoDBMemorySearchResult> results = await PollUntilSearchableAsync(
     memory,
     "blue preference",

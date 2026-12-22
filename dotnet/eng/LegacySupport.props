@@ -1,0 +1,26 @@
+<Project>
+  <ItemGroup Condition="'$(InjectCallerAttributesOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\CallerAttributes\*.cs" LinkBase="LegacySupport\CallerAttributes" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(InjectDiagnosticAttributesOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\DiagnosticAttributes\*.cs" LinkBase="LegacySupport\DiagnosticAttributes" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(InjectIsExternalInitOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\IsExternalInit\*.cs" LinkBase="LegacySupport\IsExternalInit" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(InjectRequiredMembersOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\RequiredMembers\*.cs" LinkBase="LegacySupport\RequiredMembers" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(InjectTimeProviderOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\TimeProvider\*.cs" LinkBase="LegacySupport\TimeProvider" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(InjectBclPolyfillsOnLegacy)' == 'true' AND ('$(TargetFramework)' == 'net472')">
+    <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\BclPolyfills\*.cs" LinkBase="LegacySupport\BclPolyfills" />
+  </ItemGroup>
+
+</Project>

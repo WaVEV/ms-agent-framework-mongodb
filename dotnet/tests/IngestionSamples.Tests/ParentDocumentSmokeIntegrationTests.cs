@@ -1,4 +1,5 @@
 using MongoDB.AgentFramework.Samples.Ingestion;
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
@@ -12,23 +13,40 @@ namespace MongoDB.AgentFramework.Samples.Ingestion.Tests;
 /// <see cref="ParentDocumentRetriever"/>. Index provisioning uses the existing public
 /// <see cref="MongoDBRAGIndexManager"/> via <see cref="GeneratedIndexProvisioner"/> (ownership recorded before the
 /// create attempt) and cleanup runs through <see cref="SampleCleanupOrchestration"/> (exception-safe from before
-/// provisioning, every cleanup step always attempted), and every document written carries a unique, test-owned
-/// source ID prefix so concurrent runs never collide.
+/// provisioning, every cleanup step always attempted). The test runs in its own database, dropped afterwards.
 /// </summary>
-public sealed class ParentDocumentSmokeIntegrationTests
+public sealed class ParentDocumentSmokeIntegrationTests : IAsyncLifetime
 {
-    [MongoIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-ingestion")]
+    [Trait("Category", "Integration")]
     public async Task ParentDocumentIngestionAndRetrievalWorkEndToEndAgainstLiveMongo()
     {
-        string uri = Environment.GetEnvironmentVariable("MONGODB_URI")!;
-        string databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE")!;
-        string collectionName = Environment.GetEnvironmentVariable("MONGODB_INGESTION_COLLECTION") ??
-            "af_ingestion_dotnet_integration";
+        string databaseName = _databaseName =
+            MongoTestEnvironment.CreateDatabaseName(nameof(ParentDocumentIngestionAndRetrievalWorkEndToEndAgainstLiveMongo));
+        const string collectionName = "chunks";
         string vectorIndexName = $"af_ingestion_dotnet_parent_smoke_{Guid.NewGuid():N}";
 
-        using var client = new MongoClient(uri);
-        IMongoDatabase database = client.GetDatabase(databaseName);
+        IMongoDatabase database = _client.GetDatabase(databaseName);
         IMongoCollection<BsonDocument> collection = database.GetCollection<BsonDocument>(collectionName);
         string tenantId = "tenant-integration-parent";
         string sourceId = $"af_ingestion_dotnet_test_{Guid.NewGuid():N}";
@@ -84,7 +102,7 @@ public sealed class ParentDocumentSmokeIntegrationTests
                         MongoDBRAGFilter.Equal(ChunkRecord.RecordTypeFieldName, ChunkRecord.ChildRecordType)),
                 };
                 await using var ragProvider = new MongoDBRAGProvider(
-                    client,
+                    _client,
                     databaseName,
                     collectionName,
                     new FixedVectorEmbeddingGenerator(),
@@ -179,26 +197,6 @@ public sealed class ParentDocumentSmokeIntegrationTests
 
         public void Dispose()
         {
-        }
-    }
-
-    /// <summary>
-    /// Skips this fixture's tests unless <c>MONGODB_URI</c>/<c>MONGODB_DATABASE</c> are configured, matching the
-    /// repo-wide credential-gating convention. Unlike <c>MongoDBRAGIntegrationTests</c>, this fixture provisions
-    /// and tears down its own uniquely-named Vector Search index via <see cref="MongoDBRAGIndexManager"/>, so it
-    /// needs no pre-provisioned index -- only Atlas Vector Search index management support on the target cluster.
-    /// </summary>
-    internal sealed class MongoIntegrationFactAttribute : FactAttribute
-    {
-        public MongoIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-ingestion. This fixture " +
-                    "provisions and drops its own uniquely-named Atlas Vector Search index and only touches " +
-                    "documents under its own unique, test-owned source ID.";
-            }
         }
     }
 }

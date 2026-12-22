@@ -18,10 +18,9 @@ checkout.
 - Git checkout of this repository
 - Internet access to restore third-party dependencies
 - Python 3.10 or later
-- .NET 10 SDK
-- PowerShell 7 (`pwsh`) for the complete .NET package verification scripts
-- .NET 8, 9, and 10 runtimes to execute the .NET package smoke test against
-  every target framework shipped by the package
+- .NET 11 SDK (the version pinned by `dotnet/global.json`)
+- .NET 8 and 10 runtimes to run the .NET tests on every test target framework
+- Docker, for the .NET integration tests and package smoke tests
 
 The build and credential-free tests do not require MongoDB credentials.
 MongoDB-backed samples and integration tests require the deployment,
@@ -166,27 +165,19 @@ dependency sources.
 
 ### Verify the packed package
 
-The repository's package verifier checks metadata, contents, reproducibility,
-and installation and execution from an isolated local NuGet feed:
+The Evergreen scripts pack the package and re-run the integration and
+end-to-end tests against it instead of the project reference (Docker
+required; see [`dotnet/evergreen/README.md`](../../../dotnet/evergreen/README.md)).
+From the repository root, in a Bash shell:
 
-```powershell
-pwsh .\scripts\verify-package.ps1 -Configuration Release
+```bash
+export PACKAGE_VERSION=$(bash dotnet/evergreen/generate-version.sh)
+bash dotnet/evergreen/pack-packages.sh
+bash dotnet/evergreen/run-smoke-tests.sh
 ```
 
-### Run the complete non-publishing rehearsal
-
-From the repository root:
-
-```powershell
-cd <repository-root>
-pwsh .\dotnet\scripts\invoke-release-rehearsal.ps1 -Configuration Release
-```
-
-Reports and checksums are written under
-`dotnet\artifacts\release-rehearsal`. The script performs no tag creation,
-Git push, or NuGet publication. See
-[.NET release operations](../release/dotnet-release-operations.md) for the
-checks it performs.
+The package is written under `dotnet/artifacts/nuget`. Nothing is tagged,
+pushed, or published.
 
 ## Run MongoDB-backed samples
 

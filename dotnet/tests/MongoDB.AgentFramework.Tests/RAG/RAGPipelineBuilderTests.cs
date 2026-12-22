@@ -557,4 +557,116 @@ public sealed class RAGPipelineBuilderTests
             new BsonArray(["title", "body"]),
             stages[3]["$rerank"]["path"].AsBsonArray);
     }
+
+    [Fact]
+    public void Query_text_appears_only_as_the_search_query_value_and_never_as_a_field_name_filter_or_stage()
+    {
+        // A distinctive query string: any occurrence anywhere other than the $search text clause's own "query"
+        // value means the natural-language query was treated as a field name, a filter value, or a pipeline stage
+        // -- the model-generated-input hazard RAG must never allow.
+        const string QueryText = "__model_generated_query__";
+        var filter = new BsonArray
+        {
+            BsonDocument.Parse("""{"equals":{"path":"tenant_id","value":"tenant-a"}}"""),
+        };
+
+        BsonDocument[] fullText = RAGPipelineBuilder.BuildFullTextSearchPipeline(
+            indexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: QueryText,
+            limit: 5,
+            filter: filter);
+        BsonDocument[] hybrid = RAGPipelineBuilder.BuildHybridRankFusionPipeline(
+            vectorIndexName: "vector_index",
+            vectorFieldName: "embedding",
+            queryVector: QueryVector,
+            vectorNumCandidates: 50,
+            vectorCandidateLimit: 50,
+            vectorFilter: null,
+            searchIndexName: "search_index",
+            textFieldNames: ["text"],
+            queryText: QueryText,
+            textCandidateLimit: 50,
+            searchFilter: filter,
+            vectorWeight: 1.0,
+            textWeight: 1.0,
+            includeScoreDetails: false,
+            limit: 5);
+
+        foreach (BsonDocument[] stages in new[] { fullText, hybrid })
+        {
+            var pipeline = new BsonArray(stages);
+
+            // Never a field path or a stage name.
+            Assert.DoesNotContain(QueryText, EnumerateKeys(pipeline), StringComparer.Ordinal);
+
+            // Every string value equal to the query text must be the value of a "query" element, i.e. the
+            // $search text clause -- never a filter value, a field path, or any other position.
+            List<(string Key, string Value)> occurrences = EnumerateStringValues(pipeline)
+                .Where(occurrence => occurrence.Value == QueryText)
+                .ToList();
+            Assert.NotEmpty(occurrences);
+            Assert.All(occurrences, occurrence => Assert.Equal("query", occurrence.Key));
+        }
+    }
+
+    private static IEnumerable<string> EnumerateKeys(BsonValue value)
+    {
+        switch (value)
+        {
+            case BsonDocument document:
+                foreach (BsonElement element in document)
+                {
+                    yield return element.Name;
+                    foreach (string nested in EnumerateKeys(element.Value))
+                    {
+                        yield return nested;
+                    }
+                }
+
+                break;
+            case BsonArray array:
+                foreach (BsonValue item in array)
+                {
+                    foreach (string nested in EnumerateKeys(item))
+                    {
+                        yield return nested;
+                    }
+                }
+
+                break;
+        }
+    }
+
+    private static IEnumerable<(string Key, string Value)> EnumerateStringValues(BsonValue value)
+    {
+        switch (value)
+        {
+            case BsonDocument document:
+                foreach (BsonElement element in document)
+                {
+                    if (element.Value.IsString)
+                    {
+                        yield return (element.Name, element.Value.AsString);
+                    }
+
+                    foreach ((string Key, string Value) nested in EnumerateStringValues(element.Value))
+                    {
+                        yield return nested;
+                    }
+                }
+
+                break;
+            case BsonArray array:
+                foreach (BsonValue item in array)
+                {
+                    foreach ((string Key, string Value) nested in EnumerateStringValues(item))
+                    {
+                        yield return nested;
+                    }
+                }
+
+                break;
+        }
+    }
 }

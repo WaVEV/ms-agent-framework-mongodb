@@ -1,0 +1,9 @@
+<Project>
+
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <!-- Imported-file relative paths resolve against the importing project, so use this file's own directory for the README. -->
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)packageIcon.png" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+</Project>

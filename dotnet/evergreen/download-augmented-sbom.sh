@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -o errexit
+set -o pipefail
+
+# Environment variables used as input:
+# AWS_ACCESS_KEY_ID
+# AWS_SECRET_ACCESS_KEY
+# AWS_SESSION_TOKEN
+#
+# Prerequisite: artifacts/kondukto_credentials.env must already exist (written by fetch-kondukto-token.sh).
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+declare -r SSDLC_PATH="./artifacts/ssdlc"
+mkdir -p "${SSDLC_PATH}"
+
+echo "Downloading augmented sbom from Kondukto"
+
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 901841024863.dkr.ecr.us-east-1.amazonaws.com
+
+docker run --platform="linux/amd64" --rm -v ${PWD}:/pwd \
+  --env-file "${PWD}/artifacts/kondukto_credentials.env" \
+  901841024863.dkr.ecr.us-east-1.amazonaws.com/release-infrastructure/silkbomb:2.0 \
+  augment --repo mongodb/mongo-maf-provider --branch main --sbom-in /pwd/sbom.json --sbom-out /pwd/${SSDLC_PATH}/augmented-sbom.json

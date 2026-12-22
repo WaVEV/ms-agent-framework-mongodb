@@ -201,7 +201,7 @@ internal static class TelemetryAllowlist
     /// <summary>Every key an <see cref="Activity"/>'s tags may contain. <c>result_count</c>/
     /// <c>candidate_bucket</c>/<c>error_category</c>/<c>mode</c> are optional (present only when the
     /// operation/outcome produces them); <c>feature</c>/<c>operation</c>/<c>outcome</c> are always present.</summary>
-    public static readonly IReadOnlySet<string> ActivityTagKeys = new HashSet<string>(StringComparer.Ordinal)
+    public static readonly ISet<string> ActivityTagKeys = new HashSet<string>(StringComparer.Ordinal)
     {
         "feature", "operation", "mode", "outcome", "result_count", "candidate_bucket", "error_category",
     };
@@ -209,14 +209,14 @@ internal static class TelemetryAllowlist
     /// <summary>Every key a metric measurement's tags may contain. Deliberately excludes
     /// <c>result_count</c>/<c>candidate_bucket</c>: both are unbounded-cardinality values and must never become
     /// metric dimensions, only activity tags/log fields.</summary>
-    public static readonly IReadOnlySet<string> MetricDimensionKeys = new HashSet<string>(StringComparer.Ordinal)
+    public static readonly ISet<string> MetricDimensionKeys = new HashSet<string>(StringComparer.Ordinal)
     {
         "feature", "operation", "mode", "outcome", "error_category",
     };
 
     /// <summary>Every key a structured log entry's state may contain. <c>duration_ms</c> is always present;
     /// the rest follow the same optionality as <see cref="ActivityTagKeys"/>.</summary>
-    public static readonly IReadOnlySet<string> LogStateKeys = new HashSet<string>(StringComparer.Ordinal)
+    public static readonly ISet<string> LogStateKeys = new HashSet<string>(StringComparer.Ordinal)
     {
         "feature", "operation", "mode", "outcome", "result_count", "candidate_bucket", "error_category", "duration_ms",
     };
@@ -253,7 +253,7 @@ internal static class TelemetryAllowlist
     }
 
     private static void AssertKeysAndValues(
-        IEnumerable<(string Key, object? Value)> pairs, IReadOnlySet<string> allowedKeys, string[] forbiddenValues)
+        IEnumerable<(string Key, object? Value)> pairs, ISet<string> allowedKeys, string[] forbiddenValues)
     {
         foreach ((string key, object? value) in pairs)
         {

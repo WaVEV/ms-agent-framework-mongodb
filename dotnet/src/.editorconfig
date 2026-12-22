@@ -1,0 +1,12 @@
+# Library-only analyzer rules for src/MongoDB.AgentFramework. Rules that should hold for every
+# project in dotnet/ belong in ../.editorconfig instead.
+#
+# RS0026/RS0027 ("do not add multiple overloads with optional parameters" / "an API with optional parameters should
+# have the most parameters among its overload family") are suppressed in MongoDB.AgentFramework.csproj's <NoWarn>,
+# not here, so the suppression also holds when the project is built through a symlinked path (see that csproj).
+#
+# Every await in library code must use ConfigureAwait(false) so the library never captures a caller's
+# synchronization context (R-020). Library code only: samples and tests run against a normal console/test context
+# and are not subject to this rule.
+[*.cs]
+dotnet_diagnostic.CA2007.severity = error

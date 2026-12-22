@@ -3,27 +3,32 @@
     <OutputType>Exe</OutputType>
     <!--
       Multi-targets every TFM MongoDB.AgentFramework itself ships (src/MongoDB.AgentFramework.csproj's
-      TargetFrameworks). verify-package.ps1 runs `dotnet run -f <tfm>` once per TFM against the isolated
-      packed-package cache, proving the package actually restores and runs on every shipped target, not just
-      that it compiles against the newest one.
+      TargetFrameworks) except net472, which runs only on Windows and is covered by the test projects there
+      (NetFrameworkTfm in ../Directory.Build.props). verify-agent-framework-compatibility.ps1 runs
+      `dotnet run -f net8.0` against a fresh consumer package cache, proving the packed package actually
+      restores and runs, not just that it compiles against the newest target.
     -->
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <IsPackable>false</IsPackable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <TargetFrameworks>net11.0;net10.0;net8.0</TargetFrameworks>
     <NoWarn>MAAI001</NoWarn>
+    <!--
+      This project sits outside the solution and consumes the packed MongoDB.AgentFramework package exactly as an
+      ordinary NuGet consumer would, so it keeps its own explicit package versions rather than participating in
+      the repository's central package management (Directory.Packages.props).
+    -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''"></AgentFrameworkVersion>
+    <!-- The version the compatibility script packs: the library project's own <Version>. -->
+    <LibraryPackageVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj')), '(?&lt;=&lt;Version&gt;)[^&lt;]+'))</LibraryPackageVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <!--
       Deliberately NOT a ProjectReference: this project proves MongoDB.AgentFramework installs and runs as an
-      ordinary NuGet consumer would receive it, restored from a packed .nupkg through nuget.config's local
-      feed (see ../../scripts/verify-package.ps1), not compiled directly from this repository's source tree.
-      Bump this version alongside src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj's Version property.
+      ordinary NuGet consumer would receive it, restored from a packed .nupkg through nuget.config's local feed
+      (see ../../scripts/verify-agent-framework-compatibility.ps1), not compiled directly from this repository's
+      source tree. Its version is read from src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj.
     -->
-    <PackageReference Include="MongoDB.AgentFramework" Version="0.1.0-preview.1" />
+    <PackageReference Include="MongoDB.AgentFramework" Version="$(LibraryPackageVersion)" />
     <!-- Compatibility runs set this property so the packed package's actual two upstream contracts are pinned
          in the consumer graph too; ordinary package verification leaves it empty and tests the declared range. -->
     <PackageReference Include="Microsoft.Agents.AI.Abstractions"
@@ -32,5 +37,16 @@
     <PackageReference Include="Microsoft.Agents.AI.Workflows"
                       Version="$(AgentFrameworkVersion)"
                       Condition="'$(AgentFrameworkVersion)' != ''" />
+    <!-- Likewise for the package's other runtime dependencies, which the weekly compatibility run sets to their
+         latest versions (../../Directory.Packages.props defaults each to its floor, the same as the package's own). -->
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions"
+                      Version="$(ExtensionsAIVersion)"
+                      Condition="'$(ExtensionsAIVersion)' != ''" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions"
+                      Version="$(ExtensionsLoggingVersion)"
+                      Condition="'$(ExtensionsLoggingVersion)' != ''" />
+    <PackageReference Include="MongoDB.Driver"
+                      Version="$(MongoDBDriverVersion)"
+                      Condition="'$(MongoDBDriverVersion)' != ''" />
   </ItemGroup>
 </Project>

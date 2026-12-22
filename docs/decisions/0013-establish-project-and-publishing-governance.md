@@ -9,6 +9,11 @@ informed: [Contributors]
 
 # Establish project and publishing governance
 
+> **.NET status (2026-12-02):** Superseded for .NET by the Evergreen pipeline in `dotnet/evergreen/` (D5, L-019,
+> L-020). The .NET package is signed (Garasign Authenticode) and pushed to NuGet.org under MongoDB's NuGet publishing
+> identity by Evergreen's tag-driven release, as MongoDB's other .NET packages are; the publishing identity and
+> approvals below are not needed for .NET. Still proposed for Python.
+
 ## Context and Problem Statement
 
 The repository has an MIT license but cannot publish supported packages without named maintainers, publishing identities, security response, and contribution policy.

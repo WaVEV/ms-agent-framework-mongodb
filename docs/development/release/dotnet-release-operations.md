@@ -1,5 +1,10 @@
 # .NET release operations
 
+> **Superseded (2026-12-02):** .NET packaging, CI and release moved to Evergreen
+> ([`dotnet/evergreen/README.md`](../../../dotnet/evergreen/README.md); L-019, L-020 in the
+> [decision log](../../worklog.md)). The GitHub release, attestation and SBOM workflows and the PowerShell
+> package-verification scripts this page describes were removed. Kept as background.
+
 This is the operator guide for implementation-map
 [slice 20](../../spec/implementation-map.md). The normative policy is
 [version control and release strategy](version-control-and-release-strategy.md);
@@ -104,7 +109,7 @@ JSON reports, custom SLSA predicate, and GitHub attestation bundle.
 
 ## Compatibility modes and evidence
 
-The package declaration remains `[1.13.0,1.29.0)`; dynamic drift results never
+The package declaration remains `[1.13.0,1.17.0)`; dynamic drift results never
 widen it. `dotnet-quality.yml` queries official NuGet V3 service/registration
 APIs and tests the oldest and newest **common listed stable**
 versions of `Microsoft.Agents.AI.Abstractions` and
@@ -119,7 +124,7 @@ same upstream-drift mode. Every row restores/tests/builds/packs and runs the
 local-feed consumer with both real dependencies pinned exactly. Artifacts
 contain TRX, JSON, and Markdown evidence.
 
-The fixed `1.13.0`/`1.28.0` rows remain the declared-range evidence until a
+The fixed `1.13.0`/`1.16.0` rows remain the declared-range evidence until a
 separate reviewed change updates the package range and compatibility claims.
 
 ## Local non-publishing rehearsal

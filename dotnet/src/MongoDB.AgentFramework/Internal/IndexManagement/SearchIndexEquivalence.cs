@@ -244,7 +244,7 @@ internal static class SearchIndexEquivalence
 
                 throw new MongoDBConfigurationException(
                     $"Field path '{path}' conflicts with another configured field mapped directly at " +
-                    $"'{string.Join('.', segments[..(i + 1)])}'.");
+                    $"'{string.Join(".", segments, 0, i + 1)}'.");
             }
 
             var document = new BsonDocument { { "type", "document" }, { "fields", new BsonDocument() } };

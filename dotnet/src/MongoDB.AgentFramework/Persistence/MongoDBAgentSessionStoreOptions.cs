@@ -28,14 +28,6 @@ public sealed record MongoDBAgentSessionStoreOptions
     /// <summary>Gets the optional complete create/set/delete deadline.</summary>
     public TimeSpan? PersistenceTimeout { get; init; }
 
-    /// <summary>
-    /// Gets whether the store creates its required regular/TTL indexes automatically on first use, for
-    /// development. Defaults to <see langword="false"/>: production deployments should keep index provisioning an
-    /// explicit, separately privileged operation via
-    /// <see cref="MongoDBAgentSessionStore.EnsureIndexesAsync"/>.
-    /// </summary>
-    public bool AutoCreateIndexes { get; init; }
-
     /// <summary>Validates configuration without contacting MongoDB.</summary>
     public void Validate()
     {

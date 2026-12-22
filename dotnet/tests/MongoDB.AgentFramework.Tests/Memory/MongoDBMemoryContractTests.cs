@@ -27,12 +27,7 @@ public sealed class MongoDBMemoryContractTests
                 Property(providerScope, "agent_id"),
                 Property(providerScope, "user_id"),
                 sessionId);
-            var state = new MemoryCollectionState
-            {
-                // The empty-result path reports a missing index clearly (ThrowIfIndexMissingAsync); this
-                // filter-translation fixture returns no results, so it stubs a ready Vector Search index.
-                SearchIndexes = [MemoryIndexFixtures.ValidVectorIndex(indexName: "agent_framework_memory")],
-            };
+            var state = new MemoryCollectionState();
             var provider = new MongoDBMemoryProvider(
                 MemoryCollectionProxy.Create(state),
                 new RecordingEmbeddingGenerator(),

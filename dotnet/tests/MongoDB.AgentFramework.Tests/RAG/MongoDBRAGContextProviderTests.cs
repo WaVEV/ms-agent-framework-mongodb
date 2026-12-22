@@ -476,22 +476,12 @@ public sealed class MongoDBRAGContextProviderTests
     private static MongoDBRAGProvider CreateProvider(
         RAGCollectionState state,
         RecordingEmbeddingGenerator? embeddings = null,
-        MongoDBRAGProviderOptions? options = null)
-    {
-        // The empty-result path now reports a missing index clearly instead of silently returning nothing
-        // (MongoDBRAGProvider.ThrowIfIndexMissingAsync); these query-construction tests legitimately return no
-        // results, so they stub a ready Vector Search index for the check to find.
-        if (state.SearchIndexes.Count == 0)
-        {
-            state.SearchIndexes.Add(RAGIndexFixtures.ValidVectorIndex());
-        }
-
-        return new(
+        MongoDBRAGProviderOptions? options = null) =>
+        new(
             RAGCollectionProxy.Create(state),
             embeddings ?? new RecordingEmbeddingGenerator(),
             3,
             options ?? new MongoDBRAGProviderOptions { SearchMode = MongoDBSearchMode.VectorAnn });
-    }
 
     private sealed class StubAgent : AIAgent
     {

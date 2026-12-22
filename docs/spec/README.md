@@ -1,5 +1,7 @@
 # MongoDB Integration Specifications
 
+> **.NET:** these specs are reference only for the .NET package. See [README-dotnet.md](README-dotnet.md).
+
 This directory is the canonical implementation specification for MongoDB integrations for Microsoft Agent Framework. Every normative implementation requirement is maintained in this document set; architectural decisions are recorded separately in [Architectural Decision Records](../decisions/README.md).
 
 ## Canonical identities

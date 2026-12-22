@@ -1,24 +1,40 @@
 using Microsoft.Extensions.AI;
+using MongoDB.AgentFramework.Tests.Infrastructure;
 using MongoDB.Driver;
 
 namespace MongoDB.AgentFramework.Tests.Memory;
 
-public sealed class MongoDBMemoryIntegrationTests
+public sealed class MongoDBMemoryIntegrationTests : IAsyncLifetime
 {
-    [MongoIntegrationFact]
+    private MongoClient _client = null!;
+    private string? _databaseName;
+
+    public async ValueTask InitializeAsync()
+    {
+        await AtlasLocalFixture.EnsureStartedAsync();
+        _client = new MongoClient(MongoTestEnvironment.Uri);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_databaseName is not null)
+        {
+            await _client.DropDatabaseAsync(_databaseName);
+        }
+
+        _client?.Dispose();
+    }
+
+    [Fact]
     [Trait("Category", "integration-memory")]
+    [Trait("Category", "Integration")]
     public async Task StoreSearchAndScopedCleanupOnConfiguredDeployment()
     {
-        string? uri = Environment.GetEnvironmentVariable("MONGODB_URI");
-        string? databaseName = Environment.GetEnvironmentVariable("MONGODB_DATABASE");
-        Assert.False(string.IsNullOrWhiteSpace(uri));
-        Assert.False(string.IsNullOrWhiteSpace(databaseName));
-
-        string collectionName = $"af_memory_dotnet_test_{Guid.NewGuid():N}";
-        using var client = new MongoClient(uri!);
+        _databaseName = MongoTestEnvironment.CreateDatabaseName(nameof(StoreSearchAndScopedCleanupOnConfiguredDeployment));
+        const string collectionName = "memories";
         var provider = new MongoDBMemoryProvider(
-            client,
-            databaseName!,
+            _client,
+            _databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -26,8 +42,8 @@ public sealed class MongoDBMemoryIntegrationTests
                 new MongoDBMemoryScope("integration-memory", userId: "user-a")),
             new MongoDBMemoryProviderOptions { NumCandidates = 10 });
         var other = new MongoDBMemoryProvider(
-            client,
-            databaseName!,
+            _client,
+            _databaseName,
             collectionName,
             new RecordingEmbeddingGenerator(),
             3,
@@ -72,22 +88,8 @@ public sealed class MongoDBMemoryIntegrationTests
 
         finally
         {
-            Assert.StartsWith("af_memory_dotnet_test_", collectionName);
-            await client.GetDatabase(databaseName!).DropCollectionAsync(collectionName);
             await provider.DisposeAsync();
             await other.DisposeAsync();
-        }
-    }
-
-    internal sealed class MongoIntegrationFactAttribute : FactAttribute
-    {
-        public MongoIntegrationFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_URI")) ||
-                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_DATABASE")))
-            {
-                Skip = "MONGODB_URI and MONGODB_DATABASE are required for integration-memory.";
-            }
         }
     }
 }

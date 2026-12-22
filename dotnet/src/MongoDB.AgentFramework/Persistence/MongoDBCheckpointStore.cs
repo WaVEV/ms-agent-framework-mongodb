@@ -3,7 +3,6 @@ using Microsoft.Agents.AI.Workflows.Checkpointing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MongoDB.AgentFramework.Internal;
-using MongoDB.AgentFramework.Internal.IndexManagement;
 using MongoDB.AgentFramework.Internal.Observability;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -22,41 +21,19 @@ namespace MongoDB.AgentFramework;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <c>Microsoft.Agents.AI.Workflows</c> (verified at the pinned floor 1.13.0, with the
-/// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> abstract contract itself
-/// unchanged through the latest verified 1.28.0; see
-/// docs/development/persistence/dotnet-checkpoint-contract-research.md) publishes exactly one public
-/// checkpoint-storage extension point: the abstract
-/// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> class, whose three abstract
-/// hooks (<see cref="CreateCheckpointAsync"/>, <see cref="RetrieveCheckpointAsync"/>,
-/// <see cref="RetrieveIndexAsync"/>) accept no <see cref="CancellationToken"/> parameter and give
-/// <see cref="CreateCheckpointAsync"/> no way for a caller to supply an explicit checkpoint identifier -- the
-/// store always allocates a fresh one. This is a real, verified framework design constraint (confirmed against
-/// the reference <c>FileSystemJsonCheckpointStore</c> and <c>CosmosCheckpointStore</c> implementations shipped in
-/// the same repository), not a design choice this type can avoid. <see cref="MongoDBCheckpointStore"/> therefore
-/// exposes a richer, cancellable, explicitly-identified public facade
+/// The framework's abstract <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> hooks
+/// (<see cref="CreateCheckpointAsync"/>, <see cref="RetrieveCheckpointAsync"/>, <see cref="RetrieveIndexAsync"/>)
+/// take no <see cref="CancellationToken"/> and give <see cref="CreateCheckpointAsync"/> no way to supply a checkpoint
+/// identifier; the store always allocates one. This type implements those hooks and also exposes a cancellable,
+/// explicitly-identified facade
 /// (<see cref="SaveCheckpointAsync"/>/<see cref="LoadCheckpointAsync"/>/<see cref="ListCheckpointsAsync"/>/
-/// <see cref="GetLatestCheckpointAsync"/>/<see cref="DeleteCheckpointAsync"/>) alongside the three required
-/// framework hooks, which delegate to the same internal storage core so both surfaces observe identical
-/// idempotency, lineage, and version-gate behavior.
+/// <see cref="GetLatestCheckpointAsync"/>/<see cref="DeleteCheckpointAsync"/>). Both surfaces delegate to the same
+/// internal storage core, so they observe identical idempotency and lineage. <see cref="RetrieveIndexAsync"/> returns
+/// checkpoints in ascending <c>sequence</c> order, so the latest checkpoint is the index's last element.
 /// </para>
 /// <para>
-/// <c>Microsoft.Agents.AI.Workflows.CheckpointManager</c> (a separate, non-abstract public type layered over
-/// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/>, not part of the extension
-/// contract itself) is <em>not</em> identical across the verified range: its convenience
-/// <c>GetLatestCheckpointAsync(string, CancellationToken)</c> method is present only on some versions (absent at
-/// the pinned floor 1.13.0 and again removed by 1.28.0; verified by reflection -- see
-/// docs/development/persistence/dotnet-checkpoint-contract-research.md). Nothing in this type depends on that
-/// method; <see cref="RetrieveIndexAsync"/> always returns checkpoints in ascending, monotonic <c>sequence</c>
-/// order specifically so that any caller -- including one restricted to the 1.13.0 floor and using only
-/// <see cref="RetrieveIndexAsync"/> directly -- can find the latest checkpoint as the index's last element.
-/// </para>
-/// <para>
-/// This build only supports the resolved <c>Microsoft.Agents.AI.Workflows</c> assembly versions in
-/// <c>[<see cref="MinimumSupportedFrameworkAssemblyVersion"/>, <see cref="MaximumSupportedFrameworkAssemblyVersionExclusive"/>)</c>;
-/// every constructor validates the resolved assembly version and throws <see cref="MongoDBConfigurationException"/>
-/// for any other version. Stored documents also carry an explicit <c>schema_version</c> marker; a document
-/// written by an unsupported schema version is never read, updated, or deleted -- see
+/// Stored documents carry an explicit <c>schema_version</c> marker; a document written by an unsupported schema
+/// version is never read, updated, or deleted -- see
 /// docs/development/persistence/dotnet-checkpoint-store-migration.md for the required manual remediation.
 /// </para>
 /// </remarks>
@@ -64,22 +41,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
 {
     /// <summary>The stored MongoDB envelope schema version.</summary>
     public const int SchemaVersion = 1;
-
-    /// <summary>
-    /// The minimum resolved <c>Microsoft.Agents.AI.Workflows</c> assembly version this build has verified
-    /// (inclusive). See docs/development/persistence/dotnet-checkpoint-contract-research.md.
-    /// </summary>
-    internal static readonly Version MinimumSupportedFrameworkAssemblyVersion = new(1, 13, 0, 0);
-
-    /// <summary>
-    /// The upper bound (exclusive) of the resolved <c>Microsoft.Agents.AI.Workflows</c> assembly version this
-    /// build has verified. Verified through 1.28.0 by reflection (see
-    /// docs/development/persistence/dotnet-checkpoint-contract-research.md): the
-    /// <see cref="Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore"/> abstract contract is
-    /// unchanged across the whole range, and the newer public <c>ICheckpointStore{T}</c> interface it implements
-    /// carries the same three members, so the range ceiling sits one minor above the last verified version.
-    /// </summary>
-    internal static readonly Version MaximumSupportedFrameworkAssemblyVersionExclusive = new(1, 29, 0, 0);
 
     private const string CheckpointDocType = "checkpoint";
     private const string SequenceCounterDocType = "sequence_counter";
@@ -119,7 +80,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     // Defensively copied out of _options.ContinuationTokenSigningKey at construction so a caller that mutates
     // its original array afterward cannot change this store's effective signing key.
     private readonly byte[] _continuationTokenSigningKey;
-    private int _indexesEnsured;
 
     /// <summary>Creates a store over an injected collection, which remains caller-owned.</summary>
     /// <remarks>
@@ -144,21 +104,7 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         IMongoCollection<BsonDocument> collection,
         MongoDBCheckpointStoreOptions options,
         ILogger<MongoDBCheckpointStore>? logger)
-        : this(collection, options, DefaultResolvedFrameworkAssemblyVersionProvider, DefaultClock, logger)
-    {
-    }
-
-    /// <summary>
-    /// Test-only seam allowing the resolved framework assembly version to be injected instead of inspected from
-    /// the loaded <see cref="JsonCheckpointStore"/> assembly, so unsupported-version rejection is unit-testable
-    /// without loading multiple real assembly versions side by side.
-    /// </summary>
-    internal MongoDBCheckpointStore(
-        IMongoCollection<BsonDocument> collection,
-        MongoDBCheckpointStoreOptions options,
-        Func<Version> resolvedFrameworkAssemblyVersionProvider,
-        ILogger<MongoDBCheckpointStore>? logger = null)
-        : this(collection, options, resolvedFrameworkAssemblyVersionProvider, DefaultClock, logger)
+        : this(collection, options, DefaultClock, logger)
     {
     }
 
@@ -168,23 +114,10 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         MongoDBCheckpointStoreOptions options,
         Func<DateTimeOffset> clock,
         ILogger<MongoDBCheckpointStore>? logger = null)
-        : this(collection, options, DefaultResolvedFrameworkAssemblyVersionProvider, clock, logger)
-    {
-    }
-
-    /// <summary>Test-only seam allowing both the resolved framework assembly version and "now" to be injected.</summary>
-    internal MongoDBCheckpointStore(
-        IMongoCollection<BsonDocument> collection,
-        MongoDBCheckpointStoreOptions options,
-        Func<Version> resolvedFrameworkAssemblyVersionProvider,
-        Func<DateTimeOffset> clock,
-        ILogger<MongoDBCheckpointStore>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(resolvedFrameworkAssemblyVersionProvider);
         ArgumentNullException.ThrowIfNull(clock);
         options.Validate();
-        ValidateResolvedFrameworkAssemblyVersion(resolvedFrameworkAssemblyVersionProvider());
         _options = options with
         {
             TenantId = options.TenantId?.Trim(),
@@ -290,33 +223,16 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         MongoDBCheckpointStoreOptions options,
         Func<string, IMongoClient>? clientFactory,
         ILogger<MongoDBCheckpointStore>? logger = null)
-        : this(connectionString, databaseName, collectionName, options, clientFactory,
-              DefaultResolvedFrameworkAssemblyVersionProvider, logger)
-    {
-    }
-
-    /// <summary>Test-only seam additionally allowing the resolved framework assembly version to be injected.</summary>
-    internal MongoDBCheckpointStore(
-        string connectionString,
-        string databaseName,
-        string collectionName,
-        MongoDBCheckpointStoreOptions options,
-        Func<string, IMongoClient>? clientFactory,
-        Func<Version> resolvedFrameworkAssemblyVersionProvider,
-        ILogger<MongoDBCheckpointStore>? logger = null)
-        : this(Connect(
-            connectionString, databaseName, collectionName, options, clientFactory,
-            resolvedFrameworkAssemblyVersionProvider), logger)
+        : this(Connect(connectionString, databaseName, collectionName, options, clientFactory), logger)
     {
     }
 
     private MongoDBCheckpointStore(
         (OwnedResource<IMongoClient> Client,
          IMongoCollection<BsonDocument> Collection,
-         MongoDBCheckpointStoreOptions Options,
-         Func<Version> VersionProvider) connected,
+         MongoDBCheckpointStoreOptions Options) connected,
         ILogger<MongoDBCheckpointStore>? logger = null)
-        : this(connected.Collection, connected.Options, connected.VersionProvider, logger)
+        : this(connected.Collection, connected.Options, DefaultClock, logger)
     {
         _client = connected.Client;
     }
@@ -328,19 +244,15 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     /// </summary>
     private static (OwnedResource<IMongoClient> Client,
         IMongoCollection<BsonDocument> Collection,
-        MongoDBCheckpointStoreOptions Options,
-        Func<Version> VersionProvider) Connect(
+        MongoDBCheckpointStoreOptions Options) Connect(
         string connectionString,
         string databaseName,
         string collectionName,
         MongoDBCheckpointStoreOptions options,
-        Func<string, IMongoClient>? clientFactory,
-        Func<Version> resolvedFrameworkAssemblyVersionProvider)
+        Func<string, IMongoClient>? clientFactory)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(resolvedFrameworkAssemblyVersionProvider);
         options.Validate();
-        ValidateResolvedFrameworkAssemblyVersion(resolvedFrameworkAssemblyVersionProvider());
         string validDatabaseName = MongoDBCheckpointStoreOptions.RequireText(databaseName, nameof(databaseName));
         string validCollectionName =
             MongoDBCheckpointStoreOptions.RequireText(collectionName, nameof(collectionName));
@@ -351,7 +263,7 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
             IMongoCollection<BsonDocument> collection = client.Value
                 .GetDatabase(validDatabaseName)
                 .GetCollection<BsonDocument>(validCollectionName);
-            return (client, collection, options, resolvedFrameworkAssemblyVersionProvider);
+            return (client, collection, options);
         }
         catch
         {
@@ -364,26 +276,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     public bool OwnsClient => _client?.OwnsValue is true;
 
     private static DateTimeOffset DefaultClock() => DateTimeOffset.UtcNow;
-
-    private static Version DefaultResolvedFrameworkAssemblyVersionProvider() =>
-        typeof(JsonCheckpointStore).Assembly.GetName().Version
-            ?? throw new MongoDBConfigurationException(
-                "Unable to determine the resolved Microsoft.Agents.AI.Workflows assembly version.");
-
-    private static void ValidateResolvedFrameworkAssemblyVersion(Version resolvedVersion)
-    {
-        if (resolvedVersion < MinimumSupportedFrameworkAssemblyVersion ||
-            resolvedVersion >= MaximumSupportedFrameworkAssemblyVersionExclusive)
-        {
-            throw new MongoDBConfigurationException(
-                $"MongoDBCheckpointStore has verified Microsoft.Agents.AI.Workflows " +
-                $"[{MinimumSupportedFrameworkAssemblyVersion},{MaximumSupportedFrameworkAssemblyVersionExclusive}) " +
-                $"only (see docs/development/persistence/dotnet-checkpoint-contract-research.md), but the " +
-                $"resolved assembly reports version {resolvedVersion}. Pin a verified " +
-                "Microsoft.Agents.AI.Workflows version, or re-run the compatibility verification in that " +
-                "document and widen this range, before using this version.");
-        }
-    }
 
     // ---------------------------------------------------------------------------------------------------
     // Required JsonCheckpointStore hooks (framework-facing; no CancellationToken parameter is available --
@@ -458,7 +350,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         string sessionId,
         CheckpointInfo? withParent)
     {
-        await EnsureIndexesIfConfiguredAsync(CancellationToken.None).ConfigureAwait(false);
         BsonDocument scope = Scope(sessionId);
         return await WithDeadlineAsync(
             async token =>
@@ -565,7 +456,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         BsonDocument scope = Scope(sessionId);
         MongoDBCheckpointStoreOptions.RequireText(checkpointId, nameof(checkpointId));
         cancellationToken.ThrowIfCancellationRequested();
-        await EnsureIndexesIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         return await WithDeadlineAsync(
             async token =>
             {
@@ -620,7 +510,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     {
         BsonDocument scope = Scope(sessionId);
         cancellationToken.ThrowIfCancellationRequested();
-        await EnsureIndexesIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         return await WithDeadlineAsync(
             async token =>
             {
@@ -698,7 +587,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
             ? null
             : DecodeContinuationToken(scope, sessionId, continuationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        await EnsureIndexesIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         return await WithDeadlineAsync(
             async token =>
             {
@@ -764,7 +652,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
         BsonDocument scope = Scope(sessionId);
         MongoDBCheckpointStoreOptions.RequireText(checkpointId, nameof(checkpointId));
         cancellationToken.ThrowIfCancellationRequested();
-        await EnsureIndexesIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         return await WithDeadlineAsync(
             async token =>
             {
@@ -830,10 +717,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     private async Task<IReadOnlyList<string>> EnsureIndexesInnerAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // Regular-index CreateManyAsync auto-creates a missing collection, but ensure it explicitly so the
-        // first-use path behaves identically to the Search-index providers on a brand-new database.
-        await MongoDBCollectionProvisioner.EnsureCollectionExistsAsync(
-            _collection, MapEnsureIndexesException, cancellationToken).ConfigureAwait(false);
         var models = new List<CreateIndexModel<BsonDocument>>
         {
             new(
@@ -884,27 +767,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
                 exception);
         }
     }
-
-    /// <summary>
-    /// The opt-in development path: when <see cref="MongoDBCheckpointStoreOptions.AutoCreateIndexes"/> is set,
-    /// creates the checkpoint collection (when missing) and required regular/TTL indexes on first use. Runs at
-    /// most once per store instance; a failure is not latched so a transient error does not permanently disable
-    /// the retry.
-    /// </summary>
-    private async Task EnsureIndexesIfConfiguredAsync(CancellationToken cancellationToken)
-    {
-        if (!_options.AutoCreateIndexes || Volatile.Read(ref _indexesEnsured) == 1)
-        {
-            return;
-        }
-
-        await EnsureIndexesInnerAsync(cancellationToken).ConfigureAwait(false);
-        Volatile.Write(ref _indexesEnsured, 1);
-    }
-
-    private static Exception MapEnsureIndexesException(MongoException exception) =>
-        new MongoDBPersistenceException(
-            "MongoDB Workflow Checkpoint Store index provisioning failed.", exception);
 
     /// <summary>Validates the required regular and TTL indexes without mutating MongoDB.</summary>
     public Task ValidateIndexesAsync(CancellationToken cancellationToken = default) =>
@@ -1022,7 +884,6 @@ public sealed class MongoDBCheckpointStore : JsonCheckpointStore, IAsyncDisposab
     {
         BsonDocument scope = Scope(sessionId);
         MongoDBCheckpointStoreOptions.RequireText(checkpointId, nameof(checkpointId));
-        await EnsureIndexesIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
         BsonBinaryData payloadBytes = SerializePayload(payload);
         DateTimeOffset now = _clock();
         DateTimeOffset? effectiveExpiresAt = expiresAt ?? DefaultExpiresAt(now);

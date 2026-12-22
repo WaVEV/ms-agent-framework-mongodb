@@ -297,7 +297,7 @@ public sealed class MongoDBCheckpointStoreBehaviorTests
         // CheckpointManager.CreateJson accepts MongoDBCheckpointStore as an ICheckpointStore<JsonElement> --
         // real proof the store satisfies the framework's own manager factory. CheckpointManager.GetLatestCheckpointAsync
         // itself is intentionally NOT called here: it was added to the framework after this package's verified
-        // floor (present on some intermediate versions, absent at the 1.13.0 floor and again by 1.28.0 -- see
+        // floor (present at 1.16.0, absent at 1.13.0 -- see
         // docs/development/persistence/dotnet-checkpoint-contract-research.md), unlike the three JsonCheckpointStore
         // abstract hooks this store overrides, which are identical across the whole verified range. "Latest" is
         // instead computed the same way that convenience method itself is documented to: the last entry of
@@ -696,17 +696,18 @@ public sealed class MongoDBCheckpointStoreBehaviorTests
         await store.SaveCheckpointAsync("session-index-timeout", "cp-1", payload);
         await store.SaveCheckpointAsync("session-index-timeout", "cp-2", payload);
 
-        // Every fake FindAsync call (the upper-bound snapshot lookup, then each page) delays 40ms.
+        // Every fake FindAsync call (the upper-bound snapshot lookup, then each page) delays 200ms. The margins are wide
+        // (100ms either side) because a Windows timer, notably on .NET Framework, can be off by about 15ms.
         // RetrieveIndexAsync issues at least two such calls for these two checkpoints (the upper-bound lookup,
-        // then one page). Each *individual* 40ms delay would comfortably fit inside a fresh 60ms budget if the
+        // then one page). Each *individual* 200ms delay would comfortably fit inside a fresh 300ms budget if the
         // deadline were (incorrectly) reset per call/page; only a single deadline shared across the whole
-        // operation makes their combined ~80ms elapsed time exceed the 60ms RetrievalTimeout and throw.
-        state.FindDelay = async token => await Task.Delay(TimeSpan.FromMilliseconds(40), token);
+        // operation makes their combined ~400ms elapsed time exceed the 300ms RetrievalTimeout and throw.
+        state.FindDelay = async token => await Task.Delay(TimeSpan.FromMilliseconds(200), token);
         var options = new MongoDBCheckpointStoreOptions
         {
             WorkflowId = "workflow",
             ContinuationTokenSigningKey = CheckpointStoreTestSigningKey.Bytes,
-            RetrievalTimeout = TimeSpan.FromMilliseconds(60),
+            RetrievalTimeout = TimeSpan.FromMilliseconds(300),
         };
         var timeoutStore = new MongoDBCheckpointStore(CheckpointCollectionProxy.Create(state), options);
 

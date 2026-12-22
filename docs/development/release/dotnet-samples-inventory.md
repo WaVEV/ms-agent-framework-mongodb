@@ -17,8 +17,9 @@ explicit, reviewable record of sample coverage rather than an implicit claim.
 | .NET Workflow Checkpoint Store | Present | `samples/WorkflowCheckpointResumeQuickstart/` |
 
 All five required .NET quickstarts exist, build in Release
-(`dotnet build --configuration Release`, verified as part of
-`dotnet-quality.yml` and this branch's validation run), and are individually
+(`dotnet build --configuration Release`; the samples are in
+`MongoDB.AgentFramework.slnx`, so every solution build in `dotnet-build.yml` and
+Evergreen builds them), and are individually
 documented (prerequisites, environment variables, index definitions, how to
 run, expected output, cleanup) in the corresponding `## <Feature>` section of
 [`dotnet/README.md`](../../../dotnet/README.md) and the linked developer

@@ -98,7 +98,7 @@ public sealed class MongoDBMemoryIndexAndOwnershipTests
             await Assert.ThrowsAsync<MongoDBTimeoutException>(
                 () => provider.EnsureVectorSearchIndexAsync(
                     waitUntilReady: true,
-                    timeout: TimeSpan.FromMilliseconds(20),
+                    timeout: TimeSpan.FromMilliseconds(300),
                     pollInterval: TimeSpan.FromMilliseconds(1)));
 
         Assert.IsAssignableFrom<MongoDBIndexException>(exception.InnerException);

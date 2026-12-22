@@ -1,24 +1,54 @@
+# Python
 .venv/
 __pycache__/
 *.py[cod]
 .coverage
+.coverage.*
+coverage.xml
+htmlcov/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
 .pyright/
-build/
-dist/
+/python/build/
+/python/dist/
 *.egg-info/
+
+# .NET
 bin/
 obj/
 artifacts/
+TestResults/
+*.trx
+*.binlog
+
+# IDEs
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets and local configuration
 .env
 .env.*
 !.env.example
+
+# Python workflow scratch directories
 .artifact-*/
 .audit-venv/
 .dependency-*/
 .release-smoke-*/
-.published-smoke-*/
 published/
-python/samples/.env
+
+# Agent tooling (shared .claude/ content stays committable)
+.superpowers/
+.claude/settings.local.json
+
+# Credentials the Evergreen scripts write; they are created under artifacts/, but never commit them if one lands elsewhere.
+kondukto_credentials.env
+signing-envfile

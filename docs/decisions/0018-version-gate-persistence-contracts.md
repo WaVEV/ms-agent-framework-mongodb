@@ -9,6 +9,12 @@ informed: [Contributors]
 
 # Version-gate persistence contracts
 
+> **.NET status (2026-12-02):** Revised for .NET by D4 (L-022, L-023): `MongoDBAgentSessionStore` and
+> `MongoDBCheckpointStore` no longer check the resolved Agent Framework assembly version at construction. NuGet floors
+> (D3) and the weekly compatibility workflow replace that gate, so in .NET "unsupported framework versions must be
+> rejected" and "unknown-version rejection" apply to stored documents (`schema_version`), not to framework assembly
+> versions. Also revised by R-045 (MAF now ships a public `AgentSessionStore`), still open. Still stands for Python.
+
 ## Context and Problem Statement
 
 Persistence stores serialize complete framework state, so dependency compatibility and public serialization contracts

@@ -1,85 +1,54 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+    <TargetFrameworks>net11.0;net10.0;net8.0;net472</TargetFrameworks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsPackable>true</IsPackable>
     <PackageId>MongoDB.AgentFramework</PackageId>
-    <!--
-      0.1.0-preview.1: pre-1.0 under semantic versioning (docs/spec/compatibility-migration.md). MUST NOT be
-      raised to a 1.0/stable version until every docs/spec/quality-release.md "Complete Release 1.0" gate closes,
-      which currently blocks on the Session Store public hosting contract (see the "## Status" section of
-      ../../README.md and docs/development/persistence/dotnet-contract-research.md). The eventual release tag for
-      this version is `dotnet-v0.1.0-preview.1` (docs/spec/quality-release.md); this branch does not create that
-      tag.
-    -->
+    <!-- Pre-1.0 preview; not yet a public API compatibility baseline. -->
     <Version>0.1.0-preview.1</Version>
     <Description>MongoDB integrations for Microsoft Agent Framework: Memory, exact Chat History, RAG (vector/full-text/hybrid), Session Store, and Workflow Checkpoint Store.</Description>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <!--
-      Authors/Copyright intentionally mirror the repository's current, unconfirmed placeholders (../../LICENSE)
-      rather than asserting a legal publisher identity: ADR 0013 (establish-project-and-publishing-governance) is
-      still `proposed`, so the owning organization's confirmed publishing identity, package-signing certificate,
-      and NuGet trusted-publishing/API-key configuration are release prerequisites this branch cannot invent. See
-      the "## Publishing and release blockers" section of ../../README.md.
-    -->
-    <Authors>mongo</Authors>
-    <Copyright>Copyright (c) 2026 Shankar Narayanan SGS</Copyright>
-    <PackageProjectUrl>https://github.com/mongo/ms-agent-framework-mongodb</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/mongo/ms-agent-framework-mongodb</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>mongodb;agents;ai;agent-framework;vector-search;rag</PackageTags>
-    <PackageReleaseNotes>https://github.com/mongo/ms-agent-framework-mongodb/blob/main/dotnet/CHANGELOG.md</PackageReleaseNotes>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-
-    <!-- Symbols: portable PDBs packaged as a separate .snupkg symbol package (docs/spec/quality-release.md). -->
-    <DebugType>portable</DebugType>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-
-    <!-- Source Link: lets consumers step into this package's exact source from its published commit. -->
-    <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <EmbedUntrackedSources>true</EmbedUntrackedSources>
-
-    <!--
-      Deterministic/reproducible build: identical inputs (source + restored dependency graph) must produce a
-      byte-identical assembly. ContinuousIntegrationBuild additionally strips local build-path/PDB-checksum
-      variance and is only enabled under CI (GitHub Actions sets the CI environment variable) so local
-      inner-loop builds keep normal (non-CI) debug ergonomics.
-    -->
-    <Deterministic>true</Deterministic>
-    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
-
-    <!--
-      In-box .NET SDK package-validation tooling (docs/spec/quality-release.md "package creation validation"):
-      validates TFM-appropriate package shape/API surface on every pack. No PackageValidationBaselineVersion is
-      set because there is no prior published version to compare against yet (pre-1.0, first packageable build).
-    -->
+    <PackageReleaseNotes>https://github.com/mongodb/mongo-maf-provider/blob/main/dotnet/CHANGELOG.md</PackageReleaseNotes>
+    <!-- In-box SDK package validation; no baseline version because there is no prior published version (pre-1.0). -->
     <EnablePackageValidation>true</EnablePackageValidation>
-
-    <!-- Keeps local `dotnet pack` output next to the other packaging artifacts this repository already ignores. -->
+    <!-- Keep local `dotnet pack` output next to the repository's other packaging artifacts. -->
     <PackageOutputPath>$(MSBuildThisFileDirectory)../../artifacts/packages</PackageOutputPath>
   </PropertyGroup>
 
+  <!--
+    RS0026 ("do not add multiple overloads with optional parameters") and RS0027 ("an API with optional parameters
+    should have the most parameters among its overload family") are disabled project-wide. This library deliberately
+    extends several types' constructor arity by adding a *sibling* overload with a required trailing ILogger<T>
+    parameter rather than widening an existing constructor (default argument values resolve at the caller's compile
+    time, so widening breaks already-compiled callers). Suppressed here rather than in src/.editorconfig so it holds
+    when the project is built through a symlinked path. See
+    tests/MongoDB.AgentFramework.Tests/ApiCompatibility/PublicConstructorBaselineTests.cs and
+    docs/development/observability-security/dotnet-telemetry.md.
+  -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+
+  <!-- net472 shims for compiler attributes and BCL members that net8.0+ has in-box (../../eng/LegacySupport.props, ../LegacySupport/). -->
+  <PropertyGroup>
+    <InjectCallerAttributesOnLegacy>true</InjectCallerAttributesOnLegacy>
+    <InjectDiagnosticAttributesOnLegacy>true</InjectDiagnosticAttributesOnLegacy>
+    <InjectIsExternalInitOnLegacy>true</InjectIsExternalInitOnLegacy>
+    <InjectRequiredMembersOnLegacy>true</InjectRequiredMembersOnLegacy>
+    <InjectTimeProviderOnLegacy>true</InjectTimeProviderOnLegacy>
+    <InjectBclPolyfillsOnLegacy>true</InjectBclPolyfillsOnLegacy>
+  </PropertyGroup>
+
+  <Import Project="$(MSBuildThisFileDirectory)..\..\eng\LegacySupport.props" />
+
   <ItemGroup>
-    <InternalsVisibleTo Include="MongoDB.AgentFramework.Tests" />
+    <InternalsVisibleTo Include="MongoDB.AgentFramework.Tests" Key="$(MongoPublicKey)" />
   </ItemGroup>
 
   <ItemGroup>
-    <!--
-      Public API compatibility gate (docs/spec/quality-release.md ".NET CI MUST compare public API surface and
-      detect binary/source-breaking changes"). PublicAPI.Shipped.txt is currently empty: this is a pre-1.0
-      baseline of the *currently intended* public surface, not a "first published release" baseline; see
-      PublicAPI.Shipped.txt's header comment and docs/development/release/dotnet-packaging-release.md. The
-      analyzer fails the build (RS0016/RS0017, promoted to errors by TreatWarningsAsErrors) whenever code adds,
-      removes, or changes public API without a matching PublicAPI.Unshipped.txt update, so every future PR must
-      deliberately record the surface change it makes.
-    -->
-    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
-    <!-- Embeds .git-derived commit/branch metadata so Source Link can resolve this package's exact source commit. -->
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.401" PrivateAssets="all" />
+    <!-- Public API compatibility gate: fails the build whenever public API changes without a matching PublicAPI.*.txt update. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
@@ -87,54 +56,22 @@
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <!--
-      $(AgentFrameworkVersion) indirection (docs/spec/compatibility-migration.md compatibility matrix): defaults
-      to the verified range below when not overridden, so a plain `dotnet build`/`dotnet pack`/`dotnet test`
-      keeps shipping the same tracked range. CI's compatibility-matrix job (and
-      dotnet/scripts/verify-agent-framework-compatibility.ps1 locally) pass
-      `-p:AgentFrameworkVersion=1.13.0` and `-p:AgentFrameworkVersion=1.28.0`, the reflection-verified min and
-      newest versions, to restore/build/test against each exact version without ever editing this file.
-
-      Upper bound verified through 1.28.0: 1.13.0-1.28.0 have been reflection-verified to
-      expose no public session-hosting persistence contract and a stable AIAgent assembly version scheme (see
-      docs/development/persistence/dotnet-contract-research.md). MongoDBAgentSessionStore additionally rejects at
-      runtime, via MongoDBAgentSessionStore's resolved-assembly-version check, if a package outside this verified
-      range is ever loaded despite this constraint (e.g. a private feed override).
-    -->
-    <AgentFrameworkVersion Condition="'$(AgentFrameworkVersion)' == ''">[1.13.0,1.29.0)</AgentFrameworkVersion>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="Microsoft.Agents.AI.Abstractions" Version="$(AgentFrameworkVersion)" />
-    <!--
-      Same publisher/repository and verified range as Microsoft.Agents.AI.Abstractions above:
-      Microsoft.Agents.AI.Workflows 1.13.0-1.28.0 have been reflection-verified to expose exactly one public
-      checkpoint-storage extension point (Microsoft.Agents.AI.Workflows.Checkpointing.JsonCheckpointStore) with
-      an identical abstract member contract across that range (see
-      docs/development/persistence/dotnet-checkpoint-contract-research.md). MongoDBCheckpointStore additionally
-      rejects at runtime, via its own resolved-assembly-version check, if a package outside this verified range
-      is ever loaded despite this constraint (e.g. a private feed override).
-    -->
-    <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="$(AgentFrameworkVersion)" />
-    <!--
-      Floor raised to 10.11.0 (from 10.7.0): the newest verified Agent Framework bound (1.28.0) transitively
-      requires Microsoft.Extensions.AI.Abstractions >= 10.11.0, so a lower floor triggered an NU1605 package
-      downgrade error when the matrix pins that bound. 10.11.0 still satisfies the 1.13.0 floor's >= 10.7.0
-      requirement, so the range stays valid across the whole verified span.
-    -->
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="[10.11.0,11.0.0)" />
-    <!--
-      Floor raised to 10.0.13 (from 10.0.9): the newest verified Agent Framework bound (Microsoft.Agents.AI.Workflows
-      1.28.0) transitively requires Microsoft.Extensions.Logging.Abstractions >= 10.0.13, so a lower floor triggered
-      an NU1605 package downgrade error when the matrix pins that bound. Verified stable at both compatibility-matrix
-      bounds (1.13.0 and 1.28.0); see docs/development/release/dotnet-agent-framework-compatibility-matrix.md.
-    -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.13,11.0.0)" />
-    <PackageReference Include="MongoDB.Driver" Version="[3.10.0,4.0.0)" />
+    <PackageReference Include="Microsoft.Agents.AI.Abstractions" />
+    <PackageReference Include="Microsoft.Agents.AI.Workflows" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
+    <!-- The packed net11.0 dependency group omits this reference (net8.0, net10.0 and net472 list it); it still arrives transitively through Microsoft.Agents.AI.Workflows, which requires at least the floor below. -->
+    <!-- Logging floor is 10.0.13 because Microsoft.Agents.AI.Workflows 1.28.0 requires at least that (see ../../Directory.Packages.props). -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="MongoDB.Driver" />
+    <!-- On net472 and net8.0 this reference sets the System.Text.Json floor (security, see ../../Directory.Packages.props); on net8.0 Microsoft.Extensions.AI.Abstractions would otherwise pull its own minimum (10.0.13). On net10.0 and later NuGet prunes it because it is part of the runtime. -->
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 
-  <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" Link="README.md" />
+  <!-- net472 only: BCL packages that are in-box on net8.0+ but are direct references here because this library compiles against them. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" />
+    <PackageReference Include="System.Threading.Tasks.Extensions" />
+    <PackageReference Include="System.Diagnostics.DiagnosticSource" />
   </ItemGroup>
 </Project>

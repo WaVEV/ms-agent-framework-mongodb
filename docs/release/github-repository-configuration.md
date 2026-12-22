@@ -2,15 +2,21 @@
 
 This guide lists the GitHub-side configuration required before this repository
 can use its protected build, integration, attestation, and package-publication
-workflows. Apply these settings after the validated `main`,
-`build/dotnet-packaging-release`, and `build/python-packaging-release` branches
-have been pushed.
+workflows. Apply these settings after the validated `main` and
+`build/python-packaging-release` branches have been pushed.
 
-Repository administrators own these settings. Do not enable either publishing
+Repository administrators own these settings. Do not enable the PyPI publishing
 approval variable until package ownership, approvers, support, and security
 contacts are confirmed and
 [ADR 0013](../decisions/0013-establish-project-and-publishing-governance.md)
 is accepted.
+
+The .NET package is not built or released by GitHub Actions: Evergreen packs,
+signs, and publishes it from `dotnet-v*` tags (see
+[`dotnet/evergreen/README.md`](../../dotnet/evergreen/README.md), which lists
+the Evergreen project settings). The only .NET GitHub settings below are the
+pull-request build and security checks, the `dotnet-integration` environment,
+and the `dotnet-v*` tag ruleset.
 
 ## 1. General repository settings
 
@@ -29,7 +35,6 @@ Under **Settings > Actions > General**:
    allowlist, it must include:
    - `actions/*`;
    - `github/codeql-action/*`;
-   - `anchore/sbom-action/*`;
    - `pypa/gh-action-pypi-publish/*`.
 2. Set the default workflow token permission to **Read repository contents**.
    Workflows request their narrowly scoped write permissions at job level.
@@ -47,7 +52,7 @@ rulesets rather than relying on reviewer convention alone.
 
 ### Common rules
 
-Apply these rules to `main` and both build branches:
+Apply these rules to `main` and `build/python-packaging-release`:
 
 - require a pull request before merging;
 - require at least one approval (two approvals are recommended for `main`);
@@ -65,54 +70,37 @@ tags, not commits.
 
 If the organization keeps `develop` as a long-lived integration branch, apply
 the same common rules to it. The current release contract gives `develop` no
-tagging or publishing authority: release-bearing changes must still pass
-through the applicable build branch and reach `main` by reviewed pull request.
+tagging or publishing authority: release-bearing changes must still reach
+`main` by reviewed pull request (Python's through its build branch).
 
 ### `main`
 
 Require these checks because they run on every pull request:
 
-- `.NET build, test, and package quality / dotnet-quality (ubuntu-latest)`;
-- `.NET build, test, and package quality / dotnet-quality (windows-latest)`;
 - `.NET dependency, secret, and code scanning / .NET dependency vulnerability audit`;
 - `.NET dependency, secret, and code scanning / Repository secret scan`;
 - `.NET dependency, secret, and code scanning / CodeQL code scanning (C#)`;
-- `.NET package SBOM (credential-free verification) / SBOM (credential-free)`;
 - `Credential pattern scan / scan`;
 - `Dependency review / dependency-review`.
 
-Python workflows use path filters, so making their checks unconditional on
-`main` can leave an unrelated pull request waiting for a check that was
-correctly not created. For a Python-affecting pull request, reviewers must also
-verify these applicable checks before merge:
+The `.NET build` and Python workflows use path filters, so making their checks
+unconditional on `main` can leave an unrelated pull request waiting for a check
+that was correctly not created. For a .NET-affecting pull request, reviewers
+must also verify `.NET build / Build` and `.NET build / Windows unit tests`
+before merge. For a Python-affecting pull request, reviewers must also verify
+these applicable checks before merge:
 
 - `Python quality / quality`;
 - `Python Agent Framework compatibility / compatibility-readiness`;
 - `CodeQL / analyze`;
 - `Python dependency vulnerability scan / audit`.
 
-Package-manifest changes should reach `main` only from the corresponding build
-branch:
+Python package-manifest changes (`python/pyproject.toml`) should reach `main`
+only from `build/python-packaging-release`. .NET releases need no build branch:
+a release is a `dotnet-v*` tag on `main`, built by Evergreen.
 
-- `python/pyproject.toml` from `build/python-packaging-release`;
-- `dotnet/src/MongoDB.AgentFramework/MongoDB.AgentFramework.csproj` from
-  `build/dotnet-packaging-release`.
-
-### `build/dotnet-packaging-release`
-
-Require:
-
-- both `.NET build, test, and package quality / dotnet-quality (...)` checks;
-- `.NET build, test, and package quality / .NET manifest release readiness`;
-- the three `.NET dependency, secret, and code scanning / ...` checks;
-- `.NET package SBOM (credential-free verification) / SBOM (credential-free)`;
-- `Credential pattern scan / scan`;
-- `Dependency review / dependency-review`.
-
-Do not require `integration-*` as pull-request checks. They are push-only and
-must instead pass on the resulting protected staging-branch commit before
-promotion to `main`. The manifest-readiness aggregate enforces all dynamically
-resolved .NET compatibility rows.
+Do not require the `.NET credentialed integration tests` (`integration-*`)
+checks on pull requests. They run on push to `main`, weekly, and on demand.
 
 ### `build/python-packaging-release`
 
@@ -143,16 +131,19 @@ Block tag updates and deletion. Release tags are immutable after creation. If
 the organization also restricts tag creation, grant the minimum bypass needed
 for the repository's GitHub Actions release coordinators and test both
 coordinators before enabling publication. Human maintainers must not create,
-move, or delete release tags as a normal release procedure.
+move, or delete `python-v*` release tags as a normal release procedure.
+`dotnet-v*` tags are created by a release maintainer, which starts the
+Evergreen release (see [CONTRIBUTING.md](../../CONTRIBUTING.md)); restrict
+their creation to release maintainers.
 
 ## 4. GitHub Environments
 
-Create four environments under **Settings > Environments**.
+Create two environments under **Settings > Environments**.
 
 ### `dotnet-integration`
 
 - Required reviewers: integration/release maintainers.
-- Deployment branches: `main` and `build/dotnet-packaging-release` only.
+- Deployment branches: `main` only.
 - Secrets:
   - `MONGODB_URI`;
   - `MONGODB_DATABASE`.
@@ -162,29 +153,6 @@ Search/Vector Search index permissions required by the integration suite. Do
 not reuse production credentials. Restrict network access to the runner path
 chosen by the organization and rotate the identity on the normal secret
 rotation schedule.
-
-### `dotnet-release-attestation`
-
-- Required reviewers: release or security maintainers.
-- Deployment branch: `main` only.
-- No package-publishing credential is required.
-
-This approval protects the OIDC-backed rebuild and provenance job. Keep it
-separate from the NuGet publishing environment.
-
-### NuGet production environment
-
-Create an environment such as `nuget-production`:
-
-- Required reviewers: NuGet package owners; prevent self-review when the
-  repository plan supports it.
-- Deployment branch: `main` only.
-- Secret:
-  - `NUGET_API_KEY`, scoped to the `MongoDB.AgentFramework` package and minimum
-    required push permissions.
-
-Set the repository variable `NUGET_ENVIRONMENT` to this exact environment name.
-Do not add the API key as a repository secret.
 
 ### PyPI production environment
 
@@ -214,9 +182,6 @@ Variables**:
 
 | Variable | Required value or initial state |
 | --- | --- |
-| `NUGET_ENVIRONMENT` | Exact NuGet production environment name |
-| `NUGET_SOURCE_URL` | `https://api.nuget.org/v3/index.json` |
-| `NUGET_PUBLISHING_APPROVED` | Unset or `false` until governance approval; then exactly `true` |
 | `PYPI_ENVIRONMENT` | Exact PyPI production environment name |
 | `PYPI_PUBLISHING_APPROVED` | Unset or `false` until governance approval; then exactly `true` |
 | `PYTHON_PROVENANCE_APPROVED` | Unset or `false` until provenance/release ownership is approved; then exactly `true` |
@@ -224,12 +189,10 @@ Variables**:
 Environment secrets are limited to:
 
 - `dotnet-integration`: `MONGODB_URI`, `MONGODB_DATABASE`;
-- the environment named by `NUGET_ENVIRONMENT`: `NUGET_API_KEY`.
+- the environment named by `PYPI_ENVIRONMENT`: none (Trusted Publishing).
 
-The disabled NuGet signing step mentions
-`NUGET_SIGNING_CERTIFICATE_PATH` and
-`NUGET_SIGNING_CERTIFICATE_PASSWORD`, but do not create those secrets until a
-separate signing policy and certificate lifecycle are approved.
+NuGet signing and the NuGet API key are Evergreen project variables, not GitHub
+secrets.
 
 ## 6. Security settings
 
@@ -248,24 +211,23 @@ can approve protected environments or bypass rulesets.
 
 ## 7. Verification before enabling publication
 
-1. Confirm all three protected branches exist remotely and `main` is the
+1. Confirm both protected branches exist remotely and `main` is the
    default branch.
-2. Open non-publishing test pull requests against each build branch and confirm
+2. Open non-publishing test pull requests against each protected branch and confirm
    every required check appears and blocks merge when failed.
-3. Push a trusted .NET staging commit and approve `dotnet-integration`; confirm
+3. Push a trusted .NET commit to `main` and approve `dotnet-integration`; confirm
    every `integration-*` category executes at least one test.
 4. Manually dispatch both compatibility workflows and retain their reports.
-5. Run each release coordinator with publishing approval variables unset.
-   Confirm it can create/reuse the immutable tag and produce release evidence,
-   but cannot publish.
+5. Run the Python release coordinator with its publishing approval variable
+   unset. Confirm it can create/reuse the immutable tag and produce release
+   evidence, but cannot publish.
 6. Confirm rejected environment approval prevents publication.
 7. Confirm PyPI Trusted Publishing matches the workflow and environment exactly.
-8. Confirm the NuGet API key cannot publish any unrelated package.
-9. Accept ADR 0013 and record named owners, approvers, support, security,
+8. Accept ADR 0013 and record named owners, approvers, support, security,
    signing, and recovery responsibilities.
-10. Only then set the approval variables to `true` and perform the first
-    prerelease.
+9. Only then set the Python approval variables to `true` and perform the first
+   prerelease.
 
-See the [.NET release operator guide](../development/release/dotnet-release-operations.md)
-and [Python release runbook](python-release.md) for language-specific release
+See [`dotnet/evergreen/README.md`](../../dotnet/evergreen/README.md) and the
+[Python release runbook](python-release.md) for language-specific release
 and recovery procedures.

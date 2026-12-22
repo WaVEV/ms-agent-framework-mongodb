@@ -4,7 +4,8 @@ name: .NET credentialed integration tests
 # `integration-rag-search`, `integration-rag-hybrid`, and `integration-persistence` CI jobs for .NET (plus
 # `integration-index-management`, an additional xunit Trait Category this repository's own integration tests
 # already use for Vector Search/Search index provisioning coverage). Each targets a real, Search-capable MongoDB
-# Atlas deployment reachable through the `MONGODB_URI`/`MONGODB_DATABASE` secrets configured on the
+# Atlas deployment reachable through the `MONGODB_URI` secret (and optionally `MONGODB_DATABASE`, which only the
+# RAG tests in pre-provisioned mode read) configured on the
 # `dotnet-integration` GitHub Environment (an owner-configured protection rule, not created by this workflow).
 #
 # Fork/credential safety: per docs/spec/quality-release.md, "credentialed integration jobs ... must never execute
@@ -23,12 +24,11 @@ name: .NET credentialed integration tests
 # executed at least one test, since an unrestored project or a mistyped/impossible `--filter` can both otherwise
 # "succeed" having run zero tests.
 #
-# Supply-chain note: actions pinned exactly as in dotnet-security.yml/dotnet-quality.yml.
+# Supply-chain note: actions pinned exactly as in dotnet-security.yml.
 on:
   push:
     branches:
       - main
-      - build/dotnet-packaging-release
   schedule:
     - cron: "23 7 * * 1"
   workflow_dispatch:
@@ -36,10 +36,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dotnet-integration-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   dotnet-integration:
     name: ${{ matrix.job }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: dotnet-integration
     permissions:
       contents: read
@@ -63,35 +68,33 @@ jobs:
             category: integration-persistence
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
+          global-json-file: dotnet/global.json
           dotnet-version: |
             8.0.x
-            9.0.x
             10.0.x
 
       # Job-level `if:` cannot reference `secrets.*` (GitHub Actions does not expose secrets to job/step `if:`
-      # expressions), so an absent MONGODB_URI/MONGODB_DATABASE on the `dotnet-integration` environment cannot be
+      # expressions), so an absent MONGODB_URI on the `dotnet-integration` environment cannot be
       # used to skip this job out of existence -- it would otherwise report a silently-empty "success" with zero
       # tests executed. Instead this preflight *step* fails loudly and actionably before restore/test even runs,
       # so a misconfigured environment is an unmissable red job, never a quietly-green no-op.
       - name: Verify dotnet-integration environment credentials are configured
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          MONGODB_DATABASE: ${{ secrets.MONGODB_DATABASE }}
         shell: pwsh
         run: |
           $missing = @()
           if ([string]::IsNullOrWhiteSpace($env:MONGODB_URI)) { $missing += "MONGODB_URI" }
-          if ([string]::IsNullOrWhiteSpace($env:MONGODB_DATABASE)) { $missing += "MONGODB_DATABASE" }
           if ($missing.Count -gt 0) {
             Write-Host "::error::The 'dotnet-integration' GitHub Environment is missing required secret(s): $($missing -join ', '). Configure them on the environment (Settings > Environments > dotnet-integration) before this workflow can run credentialed integration tests. This job intentionally fails here instead of silently skipping, so a misconfigured environment is never reported as a false-green '0 tests, all passed'."
             exit 1
           }
-          Write-Host "dotnet-integration environment credentials are present (MONGODB_URI, MONGODB_DATABASE)."
+          Write-Host "dotnet-integration environment credentials are present (MONGODB_URI)."
 
       - name: Restore
         working-directory: dotnet
@@ -106,10 +109,12 @@ jobs:
           dotnet test tests/MongoDB.AgentFramework.Tests/MongoDB.AgentFramework.Tests.csproj \
             --configuration Release \
             --no-restore \
+            --framework net11.0 \
             --filter "Category=${{ matrix.category }}" \
             --logger "console;verbosity=normal" \
             --logger "trx;LogFileName=${{ matrix.job }}.trx" \
-            --results-directory artifacts/integration-test-results
+            --results-directory artifacts/integration-test-results \
+            --blame-hang-timeout 10m --blame-hang-dump-type none
 
       # A passing exit code above does not prove any test ran: an unrestored project or an impossible --filter
       # both "succeed" having executed zero tests. This step parses the TRX's <Counters executed="..."> and
