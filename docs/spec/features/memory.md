@@ -55,6 +55,13 @@ The example includes `content_embedding` for application-generated embeddings. I
 mode, Memory writes the same message text and scope metadata, omits `content_embedding`, and searches with query
 text. MongoDB generates the embeddings from `content`.
 
+For client-generated embeddings, Python Memory accepts a custom `vector_field` such as `"embedding"`.
+It must be a top-level field matching the Vector Search index path. The constructor raises
+`MongoDBConfigurationError` for dotted paths or reserved names, even when the corresponding
+metadata is optional. Memory reserves `_id`, `content`, `role`, `created_at`, `application_id`,
+`agent_id`, `user_id`, `session_id`, `message_id`, `author_name`, and `expires_at`.
+These Memory-specific restrictions do not apply in Atlas Automated Embedding mode.
+
 ### Index requirements
 
 - Python indexes `content_embedding` by default in application-generated mode and `content` in Automated

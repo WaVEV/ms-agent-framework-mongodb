@@ -330,10 +330,14 @@ def test_automated_memory_rejects_manual_embedding_configuration(
         )
 
 
-async def test_automated_memory_stores_transformed_text_and_queries_with_scope() -> None:
+@pytest.mark.parametrize("vector_field", ["content_embedding", "content", "data.embedding"])
+async def test_automated_memory_stores_transformed_text_and_queries_with_scope(
+    vector_field: str,
+) -> None:
     collection = FakeCollection()
     memory = MongoDBMemoryContextProvider(
         automated_embedding_model="voyage-4",
+        vector_field=vector_field,
         application_id="app-1",
         user_id="user-1",
         memory_transform=lambda _: "transformed text",
@@ -344,6 +348,8 @@ async def test_automated_memory_stores_transformed_text_and_queries_with_scope()
     document = collection.inserted[0]
     assert document["content"] == "transformed text"
     assert "content_embedding" not in document
+    assert "data.embedding" not in document
+    assert "data" not in document
 
     collection.aggregate_documents = collection.inserted
     results = await memory.search("search text", session_id="session-1", exact=True)
@@ -405,6 +411,22 @@ async def test_omitted_user_warns_and_preserves_sparse_storage_identity(
     assert collection.deleted_filter is None
 
 
+async def test_memory_stores_and_searches_custom_vector_field() -> None:
+    collection = FakeCollection()
+    memory = provider(collection, vector_field="embedding")
+
+    await memory.store([Message("user", ["remember blue"])], session_id="session-1")
+    document = collection.inserted[0]
+    assert document["embedding"] == [1.0, 0.0, 1.0]
+    assert document["content"] == "remember blue"
+    assert "content_embedding" not in document
+
+    collection.aggregate_documents = collection.inserted
+    await memory.search("blue")
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[0]["$vectorSearch"]["path"] == "embedding"
+
+
 async def test_store_batches_embeddings_and_uses_stable_message_ids() -> None:
     collection = FakeCollection()
     embeddings = FakeEmbeddingGenerator()
@@ -423,6 +445,7 @@ async def test_store_batches_embeddings_and_uses_stable_message_ids() -> None:
     assert await memory.store(messages, session_id="session-1") == 2
     first_ids = [document["_id"] for document in collection.inserted]
     assert embeddings.calls == [["first", "second"]]
+    assert collection.inserted[0]["content_embedding"] == [1.0, 0.0, 1.0]
     assert all(document["session_id"] == "session-1" for document in collection.inserted)
     assert all("expires_at" in document for document in collection.inserted)
 
