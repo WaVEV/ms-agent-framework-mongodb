@@ -23,9 +23,11 @@ The RAG provider performs read-only retrieval from an existing knowledge collect
 the model. It does not write conversation messages, ingest source documents during agent invocation, or mutate the
 knowledge collection.
 
-Vector and hybrid retrieval MUST use a caller-provided embedding generator. Server-side automated embeddings are not
-part of the provider contract. The query-time embedding model and dimensions MUST be compatible with the vectors
-already stored in the configured knowledge collection.
+Python ANN, ENN, and hybrid RRF support both [Vector Search embedding modes](index-management.md#vector-search-embedding-modes).
+For application-generated embeddings, the query-time model and dimensions MUST match the stored vectors. For Automated
+Embedding, the knowledge collection supplies text. The semantic field defaults to the first entry in `text_fields`
+and can be set explicitly with `automated_embedding_field`. Hybrid RRF uses that semantic field in its vector branch
+and continues to use a separate Search index on `text_fields` in its full-text branch.
 
 MongoDB RAG is analogous to Neo4j GraphRAG in its Agent Framework role, but it is not a graph provider. MongoDB-specific
 enrichment may use controlled aggregation stages such as `$lookup` after retrieval.
@@ -36,8 +38,8 @@ Support these modes as independently testable capabilities:
 
 1. **Vector**
 
-   - Embed the query.
-   - Use `$vectorSearch` against a configured vector index and vector field.
+   - Use the query input specified by the configured embedding mode.
+   - Use `$vectorSearch` against the configured Vector Search index and its indexed field.
    - Support approximate nearest-neighbor search and exact search when supported.
    - Apply configured prefilters in `$vectorSearch`.
    - Return MongoDB's vector search score.
@@ -84,7 +86,7 @@ the same retrieval tool simultaneously unless duplicate retrieval behavior is ex
 
 | Option | Vector ANN | Vector ENN | Full text | Hybrid RRF |
 | --- | --- | --- | --- | --- |
-| Query embedding | Required | Required | Not used | Required |
+| Vector query input | Vector or text by embedding mode | Vector or text by embedding mode | Not used | Vector or text in vector input by embedding mode |
 | Vector index | Required | Required | Not used | Required |
 | Search index | Not used | Not used | Required | Required |
 | `numCandidates` | Required/defaulted | Forbidden | Not used | Required/defaulted in vector input |
@@ -111,7 +113,8 @@ Hybrid exact-vector behavior is out of scope. Hybrid RRF uses ANN for its vector
 - Retrieval stage order is normative. Optimization MUST NOT move security filters after candidate selection or limit.
 
 The pseudocode below is logical BSON. Implementations MUST preserve its semantics while using language-appropriate
-driver APIs.
+driver APIs. In each `$vectorSearch` example, `vectorQuery` contains exactly the query input for the configured
+[embedding mode](index-management.md#vector-search-embedding-modes), and `vectorField` is the corresponding indexed path.
 
 ### Vector ANN pipeline
 
@@ -124,7 +127,7 @@ field MUST be configured as a Vector Search index field of type `filter`.
     $vectorSearch: {
       index: vectorIndex,
       path: vectorField,
-      queryVector: queryEmbedding,
+      ...vectorQuery,
       numCandidates: numCandidates,
       limit: topK,
       filter: mandatoryFilter
@@ -150,7 +153,7 @@ ENN uses the same Vector Search index. Exact search is a query mode, not an inde
     $vectorSearch: {
       index: vectorIndex,
       path: vectorField,
-      queryVector: queryEmbedding,
+      ...vectorQuery,
       exact: true,
       limit: topK,
       filter: mandatoryFilter
@@ -210,7 +213,7 @@ text raw scores.
               $vectorSearch: {
                 index: vectorIndex,
                 path: vectorField,
-                queryVector: queryEmbedding,
+                ...vectorQuery,
                 numCandidates: vectorCandidates,
                 limit: vectorLimit,
                 filter: vectorMandatoryFilter
@@ -306,7 +309,8 @@ Capability evaluation MUST consider:
 - deployment type and enabled Search capabilities
 - server version
 - driver version
-- embedding availability and dimensions
+- the availability of the configured embedding mode, including model support for Automated Embedding or
+  embedding dimensions for application-generated embeddings
 - index existence, definition, status, and queryability
 - the MongoDB 8.0 enablement/support-case caveat documented for `$rankFusion`, where applicable
 
@@ -329,8 +333,8 @@ Nested field paths are supported, but configured paths MUST:
 - be resolved without using `eval`, dynamic code, or string-built pipelines
 
 Missing optional title, URL, or metadata fields produce `null`/empty normalized values. A missing ID or chunk-text
-field is a mapping error unless the options explicitly define a fallback. A non-array vector field, wrong dimensions,
-or non-numeric vector values are index/data errors, not silently skipped configuration errors.
+field is a mapping error unless the options explicitly define a fallback. In application-generated mode, a non-array
+vector field, wrong dimensions, or non-numeric vector values are index/data errors.
 
 ### RAG field mapping
 
@@ -339,7 +343,7 @@ field mappings:
 
 - document identifier
 - chunk text
-- vector embedding
+- stored vector field or automated embedding text field, according to the embedding mode
 - source title/name
 - source URL
 - optional metadata fields

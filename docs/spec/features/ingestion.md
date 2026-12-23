@@ -28,8 +28,8 @@ The runtime provider MUST NOT:
 
 The repository MAY include a sample-only bootstrap utility. It MUST be clearly labeled non-production, accept only
 local/sample inputs, use deterministic IDs for idempotent reruns, create test/sample-prefixed resources, wait for index
-readiness, and support cleanup. It MUST call the same embedding abstraction and index manager as the provider so samples
-exercise public behavior without creating a second production ingestion API.
+readiness, and support cleanup. It MUST use the provider's index management and, for application-generated
+embeddings, the same embedding abstraction as the provider.
 
 ### Ingestion compatibility contract
 
@@ -37,12 +37,14 @@ Documentation MUST define the input collection contract for each sample:
 
 - identifier type
 - chunk-text field and encoding
-- embedding field, numeric representation, dimensions, and model
+- embedding field, numeric representation, dimensions, and model for application-generated embeddings
+- indexed text field and model for Automated Embedding
 - source title and URL fields
 - metadata representation
 - tenant/security fields
 - index definitions
 
-The embedding model used at query time MUST be compatible with stored vectors. Provider startup validation MAY compare
-a caller-supplied embedding model identifier stored in collection metadata, but no universal model-name convention is
-required initially.
+For application-generated embeddings, the query-time model MUST be compatible with the stored vectors. Provider
+startup validation MAY compare a caller-supplied embedding model identifier stored in collection metadata.
+For [Automated Embedding](index-management.md#vector-search-embedding-modes), ingestion supplies the source text
+and MongoDB generates embeddings as part of indexing.

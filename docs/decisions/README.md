@@ -33,6 +33,7 @@ says otherwise.
 | [0016](0016-keep-index-facades-in-runtime-packages.md) | Keep explicit index facades in runtime packages | Proposed |
 | [0017](0017-use-standard-telemetry-without-unapproved-markers.md) | Use standard telemetry without unapproved markers | Proposed |
 | [0018](0018-version-gate-persistence-contracts.md) | Version-gate persistence contracts | Proposed (revised for .NET by R-045 and D4, L-022; stands for Python) |
+| [0019](0019-support-automated-embedding-in-python.md) | Support Automated Embedding in Python | Proposed |
 
 External release prerequisites are tracked in the [resolved implementation decisions](../spec/project/scope.md#resolved-implementation-decisions) and Foundation gate.
 

@@ -9,6 +9,7 @@ import pytest
 
 _SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 _EXPECTED_SAMPLE_ENVIRONMENT = {
+    "MONGODB_AUTOMATED_EMBEDDING_MODEL",
     "MONGODB_CHECKPOINT_APPLICATION_ID",
     "MONGODB_CHECKPOINT_COLLECTION",
     "MONGODB_CHECKPOINT_SESSION_ID",
@@ -71,6 +72,7 @@ def test_sample_environment_template_is_complete_and_safe() -> None:
 @pytest.mark.parametrize(
     ("name", "arguments", "expected"),
     [
+        ("automated_embedding_quickstart.py", [], "MONGODB_URI"),
         ("history_quickstart.py", [], "MONGODB_HISTORY_APPLICATION_ID"),
         ("memory_quickstart.py", [], "MONGODB_URI"),
         ("memory_and_rag.py", [], "MONGODB_URI"),

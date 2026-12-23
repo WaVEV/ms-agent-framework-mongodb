@@ -12,8 +12,8 @@ flowchart LR
   AF --> RAG[MongoDB RAG provider]
   AF --> Session[MongoDB Session Store]
   AF --> Checkpoint[MongoDB Workflow Checkpoint Store]
-  Memory --> Embedder[Caller-provided embedding generator]
-  RAG --> Embedder
+  Memory -->|Application-generated mode| Embedder[Caller-provided embedding generator]
+  RAG -->|Application-generated vector or hybrid mode| Embedder
   Memory --> Mongo[(MongoDB)]
   History --> Mongo
   RAG --> Mongo
@@ -218,8 +218,10 @@ sequenceDiagram
   App->>Framework: Run agent with input and session
   Framework->>Provider: before_run / ProvideAIContextAsync
   Provider->>Provider: Filter messages and build retrieval query
-  Provider->>Embedder: Generate query embedding (vector/hybrid only)
-  Embedder-->>Provider: Validated vector
+  opt Application-generated vector retrieval
+    Provider->>Embedder: Generate query embedding
+    Embedder-->>Provider: Validated vector
+  end
   Provider->>MongoDB: Execute capability-gated retrieval pipeline
   MongoDB-->>Provider: Ranked documents and score metadata
   Provider->>Provider: Map context and citations
@@ -228,13 +230,19 @@ sequenceDiagram
   Model-->>Framework: Agent response
   Framework->>Provider: after_run / InvokedAsync
   alt Memory provider
-    Provider->>Embedder: Batch-embed storable messages
+    opt Application-generated embeddings
+      Provider->>Embedder: Batch-embed storable messages
+      Embedder-->>Provider: Validated vectors
+    end
     Provider->>MongoDB: Insert memory documents
   else RAG provider
     Provider->>Provider: No write
   end
   Framework-->>App: Agent response
 ```
+
+With [Automated Embedding](../features/index-management.md#vector-search-embedding-modes), Memory writes message text
+and MongoDB embeds it asynchronously. The Memory and RAG providers pass query text to `$vectorSearch`.
 
 ### Direct search lifecycle
 

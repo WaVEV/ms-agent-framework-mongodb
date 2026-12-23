@@ -2,6 +2,23 @@
 
 This specification applies to both Memory and RAG index facades and their shared internal index manager.
 
+## Vector Search embedding modes
+
+Python Memory and vector or hybrid RAG support two configurations. Each configuration uses a
+`vectorSearch` index with a field that matches its embedding mode.
+
+| | Application-generated embeddings | Automated Embedding |
+| --- | --- | --- |
+| Application configuration | `embedding_generator` and matching `vector_dimensions` | `automated_embedding_model` with a deployment-supported model |
+| Indexed field | Stored vector, indexed as `vector` with `numDimensions` | Stored text, indexed as `autoEmbed` with `modality: "text"` and `model` |
+| `$vectorSearch` query input | `queryVector: queryEmbedding` | `query: { text: queryText }` |
+
+The provider MUST reject combining the automated model with a caller generator or dimensions. In automated mode,
+MongoDB generates embeddings from indexed text and query text. The provider MUST NOT require the caller to set
+`numDimensions` when provisioning the automated index. Both modes support similarity and required filter paths.
+Use distinct index names for the two modes when sharing a collection. Ensure MUST reject an existing index configured
+for the other mode and identify the need for a different index name.
+
 ## RAG index lifecycle
 
 - Assume the knowledge collection is pre-ingested.
@@ -46,8 +63,9 @@ it does not mean the index is queryable.
 Validation MUST compare every applicable property:
 
 - index name and Search versus Vector Search type
-- indexed vector path
-- vector dimensions
+- indexed path and field type (`vector` or `autoEmbed`)
+- vector dimensions for application-generated embeddings
+- model and text modality for Automated Embedding
 - vector similarity
 - required vector filter paths
 - required Search text paths/analyzers where inspectable

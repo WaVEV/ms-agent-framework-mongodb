@@ -101,25 +101,23 @@ def _polling_timeout(
 
 @dataclass(frozen=True, slots=True)
 class VectorIndexDefinition:
-    """Expected application-owned Vector Search index properties."""
+    """Expected Vector Search index properties."""
 
     name: str
     path: str
-    dimensions: int
+    dimensions: int | None
     similarity: str
     filter_paths: tuple[str, ...] = ()
+    automated_embedding_model: str | None = None
 
     def document(self) -> dict[str, Any]:
+        field: dict[str, object] = {"path": self.path, "similarity": self.similarity}
+        if self.automated_embedding_model is None:
+            field.update(type="vector", numDimensions=self.dimensions)
+        else:
+            field.update(type="autoEmbed", modality="text", model=self.automated_embedding_model)
         return {
-            "fields": [
-                {
-                    "type": "vector",
-                    "path": self.path,
-                    "numDimensions": self.dimensions,
-                    "similarity": self.similarity,
-                },
-                *[{"type": "filter", "path": path} for path in self.filter_paths],
-            ]
+            "fields": [field, *[{"type": "filter", "path": path} for path in self.filter_paths]]
         }
 
 
@@ -143,6 +141,7 @@ class VectorIndexManager:
             dimensions=self.expected.dimensions,
             similarity=self.expected.similarity,
             filter_paths=self.expected.filter_paths,
+            automated_embedding_model=self.expected.automated_embedding_model,
         )
 
     @instrument("indexing", "list")
@@ -158,7 +157,7 @@ class VectorIndexManager:
         return tuple(
             _vector_result(document, self.definition)
             for document in documents
-            if document.get("type") == "vectorSearch"
+            if _search_index_type(document) == "vectorSearch"
         )
 
     async def inspect_result(self) -> MongoDBIndexResult:
@@ -281,7 +280,17 @@ class VectorIndexManager:
                 self._raise_if_failed(inspected)
                 try:
                     self._validate_definition(inspected)
-                except MongoDBIndexMismatchError:
+                except MongoDBIndexMismatchError as exc:
+                    other_type = (
+                        "autoEmbed" if self.expected.automated_embedding_model is None else "vector"
+                    )
+                    raw_definition = inspected.get("latestDefinition", inspected.get("definition"))
+                    fields = _vector_index_fields(raw_definition)
+                    if any(field.get("type") == other_type for field in fields):
+                        raise MongoDBIndexMismatchError(
+                            f"Vector Search index '{self.expected.name}' uses another embedding "
+                            "mode. Use a different index name for this mode."
+                        ) from exc
                     await self._collection.update_search_index(self.expected.name, definition)
                     mutated = True
         except asyncio.CancelledError:
@@ -367,36 +376,47 @@ class VectorIndexManager:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong index name."
             )
-        if inspected.get("type") != "vectorSearch":
+        if _search_index_type(inspected) != "vectorSearch":
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong index type."
             )
         raw_definition = inspected.get("latestDefinition", inspected.get("definition"))
-        if not isinstance(raw_definition, Mapping):
-            raise MongoDBIndexMismatchError(
-                f"Vector Search index '{self.expected.name}' has no inspectable definition."
-            )
-        definition = cast(Mapping[str, object], raw_definition)
-        raw_fields = definition.get("fields")
-        if not isinstance(raw_fields, list):
+        fields = _vector_index_fields(raw_definition)
+        if not fields:
+            if not isinstance(raw_definition, Mapping):
+                raise MongoDBIndexMismatchError(
+                    f"Vector Search index '{self.expected.name}' has no inspectable definition."
+                )
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has no fields definition."
             )
-        fields = [
-            cast(Mapping[str, object], field)
-            for field in cast(list[object], raw_fields)
-            if isinstance(field, Mapping)
-        ]
-        vector = next((field for field in fields if field.get("type") == "vector"), None)
+        model = self.expected.automated_embedding_model
+        if model is None:
+            vector = next((field for field in fields if field.get("type") == "vector"), None)
+        else:
+            vector = next(
+                (
+                    field
+                    for field in fields
+                    if field.get("type") == "autoEmbed" and field.get("path") == self.expected.path
+                ),
+                None,
+            )
         if vector is None or vector.get("path") != self.expected.path:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong vector path."
             )
-        if vector.get("numDimensions") != self.expected.dimensions:
+        if model is not None and (vector.get("model") != model or vector.get("modality") != "text"):
+            raise MongoDBIndexMismatchError(
+                f"Vector Search index '{self.expected.name}' has the wrong automated embedding "
+                "model or modality."
+            )
+        if model is None and vector.get("numDimensions") != self.expected.dimensions:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong dimensions."
             )
-        if vector.get("similarity") != self.expected.similarity:
+        similarity = _vector_similarity(inspected, vector)
+        if similarity != self.expected.similarity:
             raise MongoDBIndexMismatchError(
                 f"Vector Search index '{self.expected.name}' has the wrong similarity."
             )
@@ -476,7 +496,7 @@ class SearchIndexManager:
         return tuple(
             _search_result(document, self.definition)
             for document in documents
-            if document.get("type", "search") == "search"
+            if _search_index_type(document) == "search"
         )
 
     async def inspect_result(self) -> MongoDBIndexResult:
@@ -672,7 +692,7 @@ class SearchIndexManager:
             raise MongoDBIndexMismatchError(
                 f"MongoDB Search index '{self.expected.name}' has the wrong index name."
             )
-        if inspected.get("type", "search") != "search":
+        if _search_index_type(inspected) != "search":
             raise MongoDBIndexMismatchError(
                 f"MongoDB Search index '{self.expected.name}' has the wrong index type."
             )
@@ -896,35 +916,104 @@ def _observed_vector_definition(
     if document is None:
         return fallback
     raw_definition = document.get("latestDefinition", document.get("definition"))
-    fields_value = (
-        cast(Mapping[str, object], raw_definition).get("fields")
-        if isinstance(raw_definition, Mapping)
-        else None
-    )
-    fields = (
-        tuple(
-            cast(Mapping[str, object], item)
-            for item in cast(list[object], fields_value)
-            if isinstance(item, Mapping)
+    fields = _vector_index_fields(raw_definition)
+    vectors = tuple(item for item in fields if item.get("type") in ("vector", "autoEmbed"))
+    name = str(document.get("name", fallback.name))
+    vector: Mapping[str, object] = vectors[0] if vectors else {}
+    if name == fallback.name and fallback.automated_embedding_model is not None:
+        vector = next(
+            (
+                item
+                for item in vectors
+                if item.get("type") == "autoEmbed" and item.get("path") == fallback.path
+            ),
+            vector,
         )
-        if isinstance(fields_value, list)
-        else ()
-    )
-    empty_vector: Mapping[str, object] = {}
-    vector = next(
-        (item for item in fields if item.get("type") == "vector"),
-        empty_vector,
-    )
+    automated = vector.get("type") == "autoEmbed"
+    model = vector.get("model")
     dimensions = vector.get("numDimensions")
     return MongoDBVectorIndexDefinition(
-        name=str(document.get("name", fallback.name)),
+        name=name,
         path=str(vector.get("path", "")),
-        dimensions=dimensions if isinstance(dimensions, int) else 0,
-        similarity=str(vector.get("similarity", "")),
+        dimensions=dimensions if isinstance(dimensions, int) else None,
+        similarity=str(_vector_similarity(document, vector) or ""),
+        automated_embedding_model=model if isinstance(model, str) and automated else None,
         filter_paths=tuple(
             sorted(str(item.get("path")) for item in fields if item.get("type") == "filter")
         ),
     )
+
+
+def _search_index_type(document: Mapping[str, object]) -> object:
+    """Use the reported index type or infer it from the definition if omitted."""
+    if "type" in document:
+        return document["type"]
+    raw_definition = document.get("latestDefinition", document.get("definition"))
+    if not isinstance(raw_definition, Mapping):
+        return None
+    definition = cast(Mapping[str, object], raw_definition)
+    if isinstance(definition.get("fields"), list):
+        return "vectorSearch"
+    if isinstance(definition.get("mappings"), Mapping):
+        return "search"
+    return None
+
+
+def _vector_index_fields(definition: object) -> tuple[Mapping[str, object], ...]:
+    if not isinstance(definition, Mapping):
+        return ()
+    fields = cast(Mapping[str, object], definition).get("fields")
+    if not isinstance(fields, list):
+        return ()
+    return tuple(
+        cast(Mapping[str, object], field)
+        for field in cast(list[object], fields)
+        if isinstance(field, Mapping)
+    )
+
+
+def _vector_similarity(index: Mapping[str, object], field: Mapping[str, object]) -> object:
+    """Return the similarity reported by the index or implied by an autoEmbed field.
+
+    If the requested definition omits similarity, prefer the effective setting
+    for the same index version. Otherwise infer it from the requested quantization.
+    """
+    if "similarity" in field or field.get("type") != "autoEmbed":
+        return field.get("similarity")
+    active_similarity = _active_auto_embed_similarity(index, field.get("path"))
+    if active_similarity is not None:
+        return active_similarity
+    quantization = field.get("quantization", "scalar")
+    if quantization == "float":
+        return "dotProduct"
+    if quantization in ("binary", "binaryNoRescore"):
+        return "euclidean"
+    return "cosine"
+
+
+def _active_auto_embed_similarity(index: Mapping[str, object], path: object) -> str | None:
+    version = index.get("latestDefinitionVersion")
+    statuses = index.get("statusDetail")
+    if not isinstance(version, Mapping) or not isinstance(statuses, list):
+        return None
+    for status in cast(list[object], statuses):
+        if not isinstance(status, Mapping):
+            continue
+        active = cast(Mapping[str, object], status).get("mainIndex")
+        if not isinstance(active, Mapping):
+            continue
+        active_index = cast(Mapping[str, object], active)
+        if active_index.get("definitionVersion") != version:
+            continue
+        for field in _vector_index_fields(active_index.get("definition")):
+            similarity = field.get("similarity")
+            if (
+                field.get("type") == "autoEmbed"
+                and field.get("path") == path
+                and isinstance(similarity, str)
+            ):
+                return similarity
+    return None
 
 
 def _observed_search_definition(

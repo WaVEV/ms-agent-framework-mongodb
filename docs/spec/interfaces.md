@@ -43,6 +43,13 @@ rag = MongoDBRAGContextProvider(
   `EqualFilter` is an illustrative final name for the required typed filter API; the implementation ADR may select an
   equivalent language-idiomatic name. Raw dictionaries/BSON are not accepted by the public RAG provider.
 
+### Python Automated Embedding
+
+Set `automated_embedding_model` on `MongoDBMemoryContextProvider` or `MongoDBRAGProviderOptions` and omit the
+generator and dimensions. RAG MAY override the indexed text path with `automated_embedding_field`. See the
+[embedding mode contract](features/index-management.md#vector-search-embedding-modes) and
+[Python configuration examples](../../python/README.md#atlas-automated-embedding).
+
 ### Python Chat History
 
 ```python

@@ -81,8 +81,9 @@ remain application-owned.
 `MongoDBRAGProviderOptions` is immutable. Defaults are `top_k=5`,
 `num_candidates=50` for ANN and hybrid, and fusion weights of `1.0`.
 `top_k` is bounded to 100 and candidates to 10,000, with candidates at least
-`top_k`. ANN requires dimensions and a vector index. ENN requires the same and
-forbids candidates. Full text requires a Search index and forbids vector-only
+`top_k`. ANN and ENN require a Vector Search index and one of the
+[embedding modes](../../spec/features/index-management.md#vector-search-embedding-modes).
+ENN forbids candidates. Full text requires a Search index and forbids vector-only
 options. Hybrid requires both indexes, uses ANN candidates, requires finite
 non-negative weights, and requires at least one positive weight. Names and all
 configured result paths are validated at construction.
