@@ -61,6 +61,7 @@ include = [
 pythonpath = ["."]
 addopts = "--strict-config --strict-markers"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "fixture-scope"
 testpaths = ["tests"]
 markers = [
     "integration_memory: requires a credentialed MongoDB deployment with Vector Search",
