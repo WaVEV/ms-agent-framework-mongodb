@@ -70,6 +70,12 @@ def test_provider_uses_public_context_provider_contract() -> None:
     assert issubclass(MongoDBMemoryContextProvider, ContextProvider)
 
 
+def test_memory_allows_rag_rerank_score_as_vector_field() -> None:
+    provider = create_provider(vector_field="_ragRerankScore")
+
+    assert provider.vector_field == "_ragRerankScore"
+
+
 def test_injected_collection_is_retained_without_truth_testing() -> None:
     collection = FakeCollection()
 
