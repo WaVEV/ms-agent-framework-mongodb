@@ -160,32 +160,46 @@ class MongoDBMemoryContextProvider(ContextProvider):
             client = cast(AsyncMongoClient[MongoDocument], self._client_handle.client)
             self.collection = client[self.database_name][self.collection_name]
 
+        if self.user_id is None:
+            _LOGGER.warning(
+                "MongoDB Memory configured without user_id. Queries are limited to memories "
+                "without a user_id. Configure user_id for per-user memory."
+            )
+
     @property
     def owns_client(self) -> bool:
         """Return whether this provider created its MongoDB client."""
         return self._client_handle is not None and self._client_handle.owns_client
 
-    def _scope_filter(
-        self,
-        *,
-        session_id: str | None = None,
-        require_user: bool = False,
-    ) -> MongoDocument:
-        scope: MongoDocument = {}
-        for field, value in (
-            ("application_id", self.application_id),
-            ("agent_id", self.agent_id),
-            ("user_id", self.user_id),
-        ):
-            if value is not None:
-                scope[field] = value
-        if require_user and self.user_id is None:
-            raise MongoDBConfigurationError("user_id is required for this operation.")
+    def _scope_fields(self, *, session_id: str | None) -> dict[str, str | None]:
+        scope = {
+            "application_id": self.application_id,
+            "agent_id": self.agent_id,
+            "user_id": self.user_id,
+        }
         if session_id is not None:
             scope["session_id"] = _require_non_empty(session_id, option_name="session_id")
-        if not scope:
+        if all(value is None for value in scope.values()):
             raise MongoDBConfigurationError("A durable authorization scope is required.")
         return scope
+
+    def _scope_filter(
+        self, *, session_id: str | None = None, for_vector_search: bool = False
+    ) -> MongoDocument:
+        scope = self._scope_fields(session_id=session_id)
+        if not for_vector_search:
+            return dict(scope)
+
+        # Vector Search equality to null matches only explicit nulls.
+        query: MongoDocument = {field: value for field, value in scope.items() if value is not None}
+        unset_fields = [
+            {"$or": [{field: None}, {field: {"$exists": False}}]}
+            for field, value in scope.items()
+            if value is None
+        ]
+        if unset_fields:
+            query["$and"] = unset_fields
+        return query
 
     async def _embed(self, values: Sequence[str]) -> tuple[tuple[float, ...], ...]:
         try:
@@ -247,7 +261,7 @@ class MongoDBMemoryContextProvider(ContextProvider):
             "path": self.vector_field,
             "queryVector": list(vector),
             "limit": limit,
-            "filter": self._scope_filter(session_id=session_id),
+            "filter": self._scope_filter(session_id=session_id, for_vector_search=True),
         }
         if use_exact:
             vector_stage["exact"] = True
@@ -310,7 +324,11 @@ class MongoDBMemoryContextProvider(ContextProvider):
         ]
         if not eligible:
             return 0
-        scope = self._scope_filter(session_id=session_id)
+        scope = {
+            field: value
+            for field, value in self._scope_fields(session_id=session_id).items()
+            if value is not None
+        }
         vectors = await self._embed([message.text for message in eligible])
         now = datetime.now(UTC)
         retry_state = state if state is not None else self._direct_retry_state
@@ -534,7 +552,9 @@ class MongoDBMemoryContextProvider(ContextProvider):
             raise MongoDBConfigurationError(
                 "clear_user requires application_id or agent_id in addition to user_id."
             )
-        return await self._delete_many(self._scope_filter(require_user=True))
+        if self.user_id is None:
+            raise MongoDBConfigurationError("user_id is required for this operation.")
+        return await self._delete_many(self._scope_filter())
 
     async def _delete_many(self, query: MongoDocument) -> int:
         if not query:
