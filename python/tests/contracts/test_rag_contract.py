@@ -52,7 +52,8 @@ def test_language_neutral_option_contract() -> None:
             normalized = case["normalized"]
             assert options.mode.value == normalized["mode"], case["name"]
             assert options.top_k == normalized["top_k"], case["name"]
-            assert options.num_candidates == normalized["num_candidates"], case["name"]
+            effective = options.normalize_search_options()
+            assert effective.num_candidates == normalized["num_candidates"], case["name"]
             if "text_fields" in normalized:
                 assert list(options.text_fields) == normalized["text_fields"], case["name"]
             if "metadata_fields" in normalized:

@@ -25,7 +25,7 @@ Set `MongoDBRAGProviderOptions.mode` to
 `MongoDBSearchMode.HYBRID_RRF`. Hybrid requires independently named Vector
 Search and Search indexes and an existing knowledge collection. Configure the vector
 branch using either [embedding mode](../../spec/features/index-management.md#vector-search-embedding-modes).
-Defaults are `top_k=5`, `num_candidates=50`, and vector/text weights `1.0`. Limits are bounded to 100
+Defaults are `top_k=5` and vector/text weights `1.0`. Limits are bounded to 100
 results and 10,000 candidates. Candidates must be at least `top_k`; weights are
 finite and non-negative with at least one positive value. Per-call options may
 lower or raise the bounded limits and add a typed relevance filter, but cannot
@@ -71,8 +71,12 @@ independently in:
 
 Both placements precede candidate and result limiting. Partial translation and
 post-retrieval authorization are rejected. The vector input uses ANN:
-`numCandidates` controls the ANN pool and each branch returns at most the
-effective candidate count.
+`numCandidates` defaults to 20 times the vector branch limit, capped at 10,000.
+Both branches use the larger of 50 and the required retrieval count (the
+reranking pool or `top_k`). A smaller explicit ANN budget caps both branches
+and must still cover the required count. Larger budgets increase exploration
+without expanding fusion inputs. The default is 1,000 candidates for a
+50-document branch.
 
 `combination.weights` supplies the documented vector and text weights.
 `scoreDetails` is opt-in. After fusion, `_ragScore` captures `{ $meta: "score" }`

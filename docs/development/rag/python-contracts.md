@@ -79,9 +79,10 @@ remain application-owned.
 ## Option normalization
 
 `MongoDBRAGProviderOptions` is immutable. Defaults are `top_k=5`,
-`num_candidates=50` for ANN and hybrid, and fusion weights of `1.0`.
-`top_k` is bounded to 100 and candidates to 10,000, with candidates at least
-`top_k`. ANN and ENN require a Vector Search index and one of the
+`num_candidates=None`, and fusion weights of `1.0`. Search normalization
+resolves ANN candidates to 20 times the vector stage limit, capped at 10,000.
+Per-call candidate overrides take precedence over provider values. Explicit
+budgets must cover the effective vector limit. The maximum `top_k` is 100. ANN and ENN require a Vector Search index and one of the
 [embedding modes](../../spec/features/index-management.md#vector-search-embedding-modes).
 ENN forbids candidates. Full text requires a Search index and forbids vector-only
 options. Hybrid requires both indexes, uses ANN candidates, requires finite

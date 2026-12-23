@@ -283,7 +283,7 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
         "user_id": "user-1",
         "$and": [{"$or": [{"agent_id": None}, {"agent_id": {"$exists": False}}]}],
     }
-    assert stage["numCandidates"] == 30
+    assert stage["numCandidates"] == 60
     assert "exact" not in stage
 
     await memory.search("blue", session_id="session-2", exact=True)
@@ -291,6 +291,24 @@ async def test_search_builds_scoped_ann_and_optional_session_exact_pipelines() -
     assert stage["filter"]["session_id"] == "session-2"
     assert stage["exact"] is True
     assert "numCandidates" not in stage
+
+
+async def test_memory_ann_validates_explicit_budget_before_embedding() -> None:
+    collection = FakeCollection()
+    collection.aggregate_documents = [{"role": "user", "content": "blue"}]
+    embeddings = FakeEmbeddingGenerator()
+    memory = provider(collection, embeddings, num_candidates=8)
+
+    with pytest.raises(MongoDBConfigurationError, match="at least max_results"):
+        await memory.search("blue", max_results=9)
+    assert not embeddings.calls
+    assert collection.aggregate_pipeline is None
+
+    await memory.search("blue", max_results=8)
+    assert collection.aggregate_pipeline is not None
+    assert collection.aggregate_pipeline[0]["$vectorSearch"]["numCandidates"] == 8
+    await memory.search("blue", max_results=9, exact=True)
+    assert "numCandidates" not in collection.aggregate_pipeline[0]["$vectorSearch"]
 
 
 def test_manual_memory_requires_embedding_generator() -> None:
@@ -362,6 +380,12 @@ async def test_automated_memory_stores_transformed_text_and_queries_with_scope(
     assert "queryVector" not in stage
     assert stage["filter"]["session_id"] == "session-1"
     assert stage["filter"]["user_id"] == "user-1"
+
+    await memory.search("search text", max_results=40, exact=False)
+    stage = collection.aggregate_pipeline[0]["$vectorSearch"]
+    assert stage["query"] == {"text": "search text"}
+    assert stage["limit"] == 40
+    assert stage["numCandidates"] == 800
 
 
 async def test_search_allows_session_when_durable_scope_is_unset_after_construction() -> None:

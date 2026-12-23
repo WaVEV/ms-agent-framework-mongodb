@@ -52,7 +52,6 @@ async def main() -> None:
             vector_dimensions=3,
             vector_index_name=required_environment("MONGODB_RAG_VECTOR_INDEX"),
             filter=EqualFilter("tenant_id", required_environment("MONGODB_RAG_TENANT")),
-            num_candidates=50,
         ),
         embedding_generator=DemoEmbeddingGenerator(),
         connection_string=required_environment("MONGODB_URI"),

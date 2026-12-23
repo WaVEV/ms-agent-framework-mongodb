@@ -25,6 +25,9 @@ runs an aggregation, and maps `MongoDBRAGResult`. Application-generated mode req
 and validates its count, dimensions, and finite values.
 
 ANN emits `numCandidates`; ENN emits `exact: true`. The two options never coexist.
+ANN defaults to `min(20 * limit, 10_000)` using the effective `top_k` or,
+with native reranking, the reranking pool. Explicit `num_candidates` values
+must cover that limit. Larger budgets can improve recall and increase latency.
 `$vectorSearch` is first, and the complete typed filter is nested in its
 `filter` property before `limit`. `_ragScore` captures MongoDB's
 `vectorSearchScore`; all original fields remain available as `RawDocument`.
