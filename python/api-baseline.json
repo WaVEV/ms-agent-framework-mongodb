@@ -234,7 +234,7 @@
       }
     },
     "MongoDBHistoryProviderOptions": {
-      "constructor": "(session_id: 'str', tenant_id: 'str | None' = None, application_id: 'str | None' = None, agent_id: 'str | None' = None, user_id: 'str | None' = None, max_messages: 'int' = 100, max_age: 'timedelta | None' = None, retention: 'timedelta | None' = None, retrieval_timeout: 'float | None' = None, persistence_timeout: 'float | None' = None, source_id: 'str' = 'mongodb-history', load_messages: 'bool' = True, store_inputs: 'bool' = True, store_context_messages: 'bool' = False, store_context_from: 'frozenset[str] | None' = None, store_outputs: 'bool' = True) -> None",
+      "constructor": "(session_id: 'str', tenant_id: 'str | None' = None, application_id: 'str | None' = None, agent_id: 'str | None' = None, user_id: 'str | None' = None, max_messages: 'int' = 100, max_age: 'timedelta | None' = None, retention: 'timedelta | None' = None, retrieval_timeout: 'float | None' = None, persistence_timeout: 'float | None' = None, source_id: 'str' = 'mongodb-history', load_messages: 'bool' = True, store_inputs: 'bool' = True, store_context_messages: 'bool' = False, store_context_from: 'frozenset[str] | None' = None, store_outputs: 'bool' = True, max_document_size_bytes: 'int' = 16777216) -> None",
       "members": {}
     },
     "MongoDBIndexError": {
