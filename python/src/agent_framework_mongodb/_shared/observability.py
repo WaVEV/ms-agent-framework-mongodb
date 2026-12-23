@@ -25,6 +25,7 @@ from ..errors import (
     MongoDBConfigurationError,
     MongoDBEmbeddingError,
     MongoDBFilterTranslationError,
+    MongoDBIndexFailedError,
     MongoDBIndexMismatchError,
     MongoDBIndexMissingError,
     MongoDBIndexNotReadyError,
@@ -52,6 +53,8 @@ def error_category(error: BaseException) -> str:
         return "embedding"
     if isinstance(error, MongoDBCapabilityError):
         return "capability"
+    if isinstance(error, MongoDBIndexFailedError):
+        return "index_failed"
     if isinstance(error, MongoDBIndexMissingError):
         return "index_missing"
     if isinstance(error, MongoDBIndexMismatchError):

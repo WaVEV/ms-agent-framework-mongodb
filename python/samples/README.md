@@ -39,7 +39,7 @@ python -m pytest -m "integration_memory or integration_history or integration_ra
 
 | Sample | Feature | Writes | Cleanup |
 | --- | --- | --- | --- |
-| `memory_quickstart.py` | semantic Memory | scoped sample memory and explicit index ensure | clears its sample session unless `--keep`; does not drop collection/index |
+| `memory_quickstart.py` | semantic Memory | scoped sample memory and explicit Vector Search index setup | clears its sample session unless `--keep`; does not drop collection/index |
 | `automated_embedding_quickstart.py` | Automated Embedding for Memory and hybrid RAG | scoped text records and explicit index ensures | deletes its sample records and keeps collections and indexes |
 | `history_quickstart.py` | exact Chat History | scoped sample transcript and explicit indexes | optional targeted clear with `MONGODB_HISTORY_CLEAR=true` |
 | `rag_vector_quickstart.py` | vector ANN RAG | explicit index ensure only | no document cleanup |
@@ -110,18 +110,26 @@ records and keeps its sample indexes for subsequent runs.
 
 Set `MONGODB_URI`, `MONGODB_DATABASE`, and
 `MONGODB_MEMORY_COLLECTION`. The runtime identity needs scoped find, insert,
-and targeted delete privileges. The call to `ensure_vector_search_index` is an
-explicit provisioning operation and also requires index privileges; production
-deployments should run provisioning separately.
+and targeted delete privileges. The sample calls
+`ensure_vector_search_index(wait_until_ready=True)` before storing a message.
+For development, you can instead set `auto_create_indexes=True` on the provider
+and omit that call. Writes can proceed during the build. An empty search
+while the index is building triggers a single warning per provider instance.
+
+Both approaches require a development identity with
+collection creation and Search index management privileges. In production,
+provision separately and leave automatic creation disabled.
 
 ```powershell
 python samples\memory_quickstart.py --keep
 ```
 
-Expected output is zero or more recalled message texts. The sample stores one
-message under fixed demonstration application/user/session scopes. It clears
-only that session unless `--keep` is passed, and never drops the collection or
-index.
+The sample prints `MongoDB is my preferred database.` after recalling the stored
+message. A ready index can take time to reflect a write, so the sample retries
+once per second for up to 30 seconds and raises a timeout if the message is
+still missing. Each run uses a new session and clears it even on timeout.
+Pass `--keep` to retain the session and print its ID. The collection and index
+are always retained.
 
 ## Exact Chat History
 

@@ -28,15 +28,12 @@ from .._shared.indexes import (
     VectorIndexManager,
 )
 from .._shared.observability import instrument
+from .._shared.provisioning import IndexSetup
 from ..errors import (
-    MongoDBAuthorizationError,
     MongoDBCapabilityError,
     MongoDBConfigurationError,
     MongoDBEmbeddingError,
     MongoDBEmbeddingGenerationError,
-    MongoDBIndexMismatchError,
-    MongoDBIndexMissingError,
-    MongoDBIndexNotReadyError,
     MongoDBIntegrationError,
     MongoDBMappingError,
     MongoDBTimeoutError,
@@ -69,6 +66,8 @@ from .result import MongoDBRAGResult
 MongoDocument = dict[str, Any]
 EmbeddingGenerator = SupportsGetEmbeddings[str, list[float], Any]
 _LOGGER = logging.getLogger(__name__)
+# Bound the gap between createSearchIndexes acceptance and listSearchIndexes visibility.
+_INDEX_VISIBILITY_GRACE_SECONDS = 10.0
 
 
 class MongoDBRAGProvider:
@@ -96,6 +95,8 @@ class MongoDBRAGProvider:
                 "automated_embedding_model cannot be used with embedding_generator."
             )
         self.options = options
+        self._index_setup = IndexSetup(options.auto_create_indexes)
+        self._pending_indexes: dict[str, tuple[float, Mapping[str, Any]]] = {}
         self.embedding_generator = embedding_generator
         self.database_name = _non_empty(database_name, "database_name")
         self.collection_name = _non_empty(collection_name, "collection_name")
@@ -202,6 +203,8 @@ class MongoDBRAGProvider:
                 self._search(query, options=options),
                 timeout=self.retrieval_timeout,
             )
+        except MongoDBTimeoutError:
+            raise
         except TimeoutError as exc:
             raise MongoDBTimeoutError("MongoDB RAG retrieval deadline exceeded.") from exc
 
@@ -236,8 +239,11 @@ class MongoDBRAGProvider:
             if retrieval_filter is not None
             else None
         )
+        managers = self._indexes_for_filter(retrieval_filter)
+        await self._index_setup.run(lambda: self._setup_indexes(managers), operation="retrieval")
         if self.options.mode in (MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.FULL_TEXT):
             await self._validate_rerank_version(refresh=False)
+        indexes = [await self._validate_runtime_index(manager) for manager in managers]
         if self.options.mode is MongoDBSearchMode.HYBRID_RRF:
             vector_filter: MongoDocument | None = None
             search_filter: list[MongoDocument] | None = None
@@ -245,8 +251,6 @@ class MongoDBRAGProvider:
                 hybrid_filter = cast(MongoDocument, compiled_filter)
                 vector_filter = cast(MongoDocument, hybrid_filter["vector"])
                 search_filter = cast(list[MongoDocument], hybrid_filter["search"])
-            await self._validate_effective_vector_search_index(retrieval_filter)
-            await self._validate_effective_search_index(retrieval_filter)
             await self.validate_capabilities()
             hybrid_vector_stage: MongoDocument = {
                 "index": self.options.vector_index_name,
@@ -316,7 +320,6 @@ class MongoDBRAGProvider:
                 self.collection, hybrid_pipeline, query, top_k, retrieval_limit
             )
         if self.options.mode is MongoDBSearchMode.FULL_TEXT:
-            await self._validate_effective_search_index(retrieval_filter)
             compound: MongoDocument = {
                 "must": [
                     {
@@ -339,10 +342,9 @@ class MongoDBRAGProvider:
                 {"$set": {"_ragScore": {"$meta": "searchScore"}}},
             ]
             return await self._retrieve(
-                self.collection, search_pipeline, query, top_k, retrieval_limit
+                self.collection, search_pipeline, query, top_k, retrieval_limit, index=indexes[0]
             )
 
-        await self._validate_effective_vector_search_index(retrieval_filter)
         if self.options.mode is MongoDBSearchMode.VECTOR_ENN:
             await self.validate_capabilities()
         vector_stage: MongoDocument = {
@@ -361,7 +363,9 @@ class MongoDBRAGProvider:
             {"$vectorSearch": vector_stage},
             {"$set": {"_ragScore": {"$meta": "vectorSearchScore"}}},
         ]
-        return await self._retrieve(self.collection, pipeline, query, top_k, retrieval_limit)
+        return await self._retrieve(
+            self.collection, pipeline, query, top_k, retrieval_limit, index=indexes[0]
+        )
 
     async def _retrieve(
         self,
@@ -370,6 +374,8 @@ class MongoDBRAGProvider:
         query: str,
         top_k: int,
         retrieval_limit: int,
+        *,
+        index: MongoDBIndexResult | None = None,
     ) -> list[MongoDBRAGResult]:
         model = self.options.rerank_model
         if model is not None:
@@ -390,6 +396,8 @@ class MongoDBRAGProvider:
                 )
                 self._capability_cache = (time.monotonic() + self.capability_cache_ttl, result, exc)
             raise translated from exc
+        if not documents and index is not None:
+            self._index_setup.warn_if_building(index)
         parent = self.options.parent
         if parent is not None:
             return await self._hydrate_parents(collection, parent, documents)
@@ -479,18 +487,7 @@ class MongoDBRAGProvider:
             raise
         except OperationFailure as exc:
             translated = _translate_mongo_error(exc)
-            if isinstance(
-                translated,
-                (
-                    MongoDBAuthorizationError,
-                    MongoDBIndexMismatchError,
-                    MongoDBIndexMissingError,
-                    MongoDBIndexNotReadyError,
-                    MongoDBTransientRetrievalError,
-                ),
-            ):
-                raise translated from exc
-            if not _is_recognized_unsupported_exact(exc):
+            if not isinstance(translated, MongoDBCapabilityError):
                 raise translated from exc
             result = CapabilityResult(
                 name="vector_enn",
@@ -644,18 +641,7 @@ class MongoDBRAGProvider:
             raise
         except OperationFailure as exc:
             translated = _translate_mongo_error(exc)
-            if isinstance(
-                translated,
-                (
-                    MongoDBAuthorizationError,
-                    MongoDBIndexMismatchError,
-                    MongoDBIndexMissingError,
-                    MongoDBIndexNotReadyError,
-                    MongoDBTransientRetrievalError,
-                ),
-            ):
-                raise translated from exc
-            if not _is_recognized_unsupported_rank_fusion(exc):
+            if not isinstance(translated, MongoDBCapabilityError):
                 raise translated from exc
             result = CapabilityResult(
                 name="hybrid_rrf",
@@ -832,6 +818,76 @@ class MongoDBRAGProvider:
             raise MongoDBMappingError("MongoDB RAG result is missing a numeric rerank score.")
         return float(score)
 
+    async def ensure_indexes(self, *, wait_until_ready: bool = False) -> None:
+        """Explicitly create or update the indexes required by this retrieval mode."""
+        for manager in self._configured_indexes():
+            await manager.ensure(
+                wait_until_ready=wait_until_ready, timeout=600.0, poll_interval=1.0
+            )
+
+    async def validate_indexes(self, *, require_ready: bool = True) -> None:
+        """Validate all indexes required by this retrieval mode without writing."""
+        for manager in self._configured_indexes():
+            await manager.validate_result(require_ready=require_ready)
+
+    async def _setup_indexes(
+        self, managers: Sequence[VectorIndexManager | SearchIndexManager]
+    ) -> None:
+        for manager in managers:
+            if manager.expected.name in self._pending_indexes:
+                # A previous hybrid setup may have stopped after the vector submission.
+                existing = await self._inspect_or_pending(manager)
+                if existing is not None:
+                    manager.validate_inspected_result(existing, require_ready=False)
+                    continue
+            document = await manager.ensure(
+                wait_until_ready=False, timeout=600.0, poll_interval=1.0, update_existing=False
+            )
+            if document is not None and document.get("status") == "ACCEPTED":
+                self._pending_indexes[manager.expected.name] = (
+                    time.monotonic() + _INDEX_VISIBILITY_GRACE_SECONDS,
+                    document,
+                )
+
+    async def _inspect_or_pending(
+        self, manager: VectorIndexManager | SearchIndexManager
+    ) -> Mapping[str, Any] | None:
+        name = manager.expected.name
+        inspected = await manager.inspect()
+        pending = self._pending_indexes.get(name)
+        if pending is not None:
+            deadline, submitted = pending
+            if inspected is None and time.monotonic() < deadline:
+                return submitted
+            self._pending_indexes.pop(name)
+        return inspected
+
+    async def _validate_runtime_index(
+        self, manager: VectorIndexManager | SearchIndexManager
+    ) -> MongoDBIndexResult:
+        return manager.validate_inspected_result(
+            await self._inspect_or_pending(manager),
+            require_ready=(
+                not self.options.auto_create_indexes
+                or self.options.mode is MongoDBSearchMode.HYBRID_RRF
+            ),
+        )
+
+    def _configured_indexes(self) -> list[VectorIndexManager | SearchIndexManager]:
+        return self._indexes_for_filter(
+            _with_parent_child_filter(self.options.filter, self.options)
+        )
+
+    def _indexes_for_filter(
+        self, expression: MongoDBFilter | None
+    ) -> list[VectorIndexManager | SearchIndexManager]:
+        managers: list[VectorIndexManager | SearchIndexManager] = []
+        if self.options.mode is not MongoDBSearchMode.FULL_TEXT:
+            managers.append(self._index_manager_for_filter(expression))
+        if self.options.mode in (MongoDBSearchMode.FULL_TEXT, MongoDBSearchMode.HYBRID_RRF):
+            managers.append(self._search_index_manager_for_filter(expression))
+        return managers
+
     async def list_vector_search_indexes(self) -> tuple[MongoDBIndexResult, ...]:
         """List Vector Search indexes without mutation."""
         return await self._index_manager().list()
@@ -856,19 +912,15 @@ class MongoDBRAGProvider:
 
     async def drop_vector_search_index(self) -> None:
         """Explicitly drop the configured Vector Search index."""
-        await self._index_manager().drop()
+        manager = self._index_manager()
+        await manager.drop()
+        self._pending_indexes.pop(manager.expected.name, None)
 
     async def wait_until_vector_search_index_ready(
         self, *, timeout: float = 600.0, poll_interval: float = 1.0
     ) -> MongoDBIndexResult:
         """Wait with a monotonic deadline for Vector Search queryability."""
         return await self._index_manager().wait_result(timeout=timeout, poll_interval=poll_interval)
-
-    async def _validate_effective_vector_search_index(
-        self,
-        effective_filter: MongoDBFilter | None,
-    ) -> None:
-        await self._index_manager_for_filter(effective_filter).validate(require_ready=True)
 
     async def ensure_vector_search_index(
         self,
@@ -906,7 +958,9 @@ class MongoDBRAGProvider:
 
     async def drop_search_index(self) -> None:
         """Explicitly drop the configured MongoDB Search index."""
-        await self._search_index_manager().drop()
+        manager = self._search_index_manager()
+        await manager.drop()
+        self._pending_indexes.pop(manager.expected.name, None)
 
     async def wait_until_search_index_ready(
         self, *, timeout: float = 600.0, poll_interval: float = 1.0
@@ -915,12 +969,6 @@ class MongoDBRAGProvider:
         return await self._search_index_manager().wait_result(
             timeout=timeout, poll_interval=poll_interval
         )
-
-    async def _validate_effective_search_index(
-        self,
-        effective_filter: MongoDBFilter | None,
-    ) -> None:
-        await self._search_index_manager_for_filter(effective_filter).validate(require_ready=True)
 
     async def ensure_search_index(
         self,
@@ -1302,63 +1350,6 @@ def _search_mapping_type(value: object) -> str:
         )
     raise MongoDBConfigurationError(
         f"MongoDB Search filter value type {type(value).__name__!r} is unsupported."
-    )
-
-
-def _is_recognized_unsupported_exact(error: OperationFailure) -> bool:
-    details: Mapping[str, object]
-    if isinstance(error.details, Mapping):
-        details = cast(Mapping[str, object], error.details)
-    else:
-        details = cast(Mapping[str, object], {})
-    raw_code_name = details.get("codeName")
-    code_name = raw_code_name if isinstance(raw_code_name, str) else None
-    if error.code in {59, 303, 40324} or code_name in {
-        "CommandNotFound",
-        "Location303",
-        "Location40324",
-    }:
-        return True
-    message = str(details.get("errmsg", error)).lower()
-    exact_syntax = "exact" in message and any(
-        marker in message
-        for marker in (
-            "not allowed",
-            "not supported",
-            "unknown",
-            "unrecognized",
-            "unsupported",
-        )
-    )
-    return exact_syntax and (
-        error.code in {2, 9, 72} or code_name in {"BadValue", "FailedToParse", "InvalidOptions"}
-    )
-
-
-def _is_recognized_unsupported_rank_fusion(error: OperationFailure) -> bool:
-    details: Mapping[str, object]
-    if isinstance(error.details, Mapping):
-        details = cast(Mapping[str, object], error.details)
-    else:
-        details = cast(Mapping[str, object], {})
-    raw_code_name = details.get("codeName")
-    code_name = raw_code_name if isinstance(raw_code_name, str) else None
-    if error.code in {59, 303, 40324} or code_name in {
-        "CommandNotFound",
-        "Location303",
-        "Location40324",
-    }:
-        return True
-    message = str(details.get("errmsg", error)).lower()
-    return (
-        "$rankfusion" in message
-        and any(
-            marker in message
-            for marker in ("not allowed", "not supported", "unknown", "unrecognized", "unsupported")
-        )
-        and (
-            error.code in {2, 9, 72} or code_name in {"BadValue", "FailedToParse", "InvalidOptions"}
-        )
     )
 
 

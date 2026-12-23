@@ -14,6 +14,7 @@ from agent_framework_mongodb import (
     EqualFilter,
     MongoDBAuthorizationError,
     MongoDBCapabilityError,
+    MongoDBConfigurationError,
     MongoDBFilter,
     MongoDBFilterTranslationError,
     MongoDBIndexFailedError,
@@ -61,6 +62,8 @@ class FakeCursor:
 
 
 class FakeCollection:
+    name = "knowledge"
+
     def __init__(self) -> None:
         self.pipeline: list[dict[str, Any]] | None = None
         self.documents: list[dict[str, Any]] = []
@@ -122,6 +125,9 @@ class FakeCollection:
 
 
 class CapabilityDatabase:
+    async def create_collection(self, name: str, *, check_exists: bool) -> None:
+        assert name and not check_exists
+
     def __init__(self) -> None:
         self.command_calls: list[dict[str, Any] | str] = []
         self.command_error: BaseException | None = None
@@ -449,6 +455,7 @@ async def test_enn_capability_auth_and_cancellation_propagate(
             MongoDBTransientRetrievalError,
         ),
         (OperationFailure("unknown probe failure", code=8), MongoDBRetrievalError),
+        (OperationFailure("exact not supported", code=2), MongoDBConfigurationError),
     ],
 )
 async def test_enn_probe_operational_failures_do_not_poison_cache(

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, SupportsIndex, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from agent_framework import (
@@ -151,6 +151,8 @@ class FakeIndexCursor:
 
 class FakeCollection:
     def __init__(self) -> None:
+        self.name = "test_collection"
+        self.database = AsyncMock()
         self.documents: list[dict[str, Any]] = []
         self.deleted_filters: list[dict[str, Any]] = []
         self.created_indexes: list[tuple[Any, dict[str, Any]]] = []
@@ -1362,3 +1364,17 @@ async def test_client_ownership_is_immutable_and_cleanup_is_idempotent() -> None
     await owned_storage.close()
     await owned_storage.close()
     assert created.close_count == 1
+
+
+async def test_auto_create_indexes_on_first_read_only() -> None:
+    collection = FakeCollection()
+    provider = MongoDBCheckpointStorage(
+        cast(Any, collection), options=options(auto_create_indexes=True)
+    )
+    assert not collection.created_indexes
+    await provider.get_latest(workflow_name="approval-workflow")
+    await provider.get_latest(workflow_name="approval-workflow")
+    collection.database.create_collection.assert_awaited_once_with(
+        collection.name, check_exists=False
+    )
+    assert len(collection.created_indexes) == 5
