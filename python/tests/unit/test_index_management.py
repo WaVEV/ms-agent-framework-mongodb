@@ -598,6 +598,123 @@ async def test_memory_regular_index_command_failure_preserves_context_and_cause(
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"unique": True},
+        {"sparse": True},
+        {"partialFilterExpression": {"tenant": {"$eq": "secret-tenant"}}},
+        {"expireAfterSeconds": 60},
+    ],
+)
+async def test_memory_rejects_incompatible_regular_indexes_without_replacement(
+    options: dict[str, Any],
+) -> None:
+    collection = Collection()
+    provider = memory(collection)
+    await provider.create_regular_indexes()
+    ttl = collection.regular_indexes[-1]
+    ttl.update(options)
+    inspected = await provider.inspect_regular_index("memory_expiration_ttl")
+    assert isinstance(inspected.definition, MongoDBRegularIndexDefinition)
+    assert inspected.definition.unique is options.get("unique", False)
+    assert inspected.definition.sparse is options.get("sparse", False)
+    assert inspected.definition.partial_filter_expression == options.get("partialFilterExpression")
+    assert "secret-tenant" not in repr(inspected)
+    with pytest.raises(MongoDBIndexMismatchError, match="memory_expiration_ttl"):
+        await provider.validate_regular_indexes()
+
+    # A later conflict must be detected before creating an earlier missing index.
+    del collection.regular_indexes[1]
+    before = [dict(index) for index in collection.regular_indexes]
+    for provision in (provider.ensure_regular_indexes, provider.create_regular_indexes):
+        with pytest.raises(MongoDBIndexMismatchError, match="migrate or recreate") as error:
+            await provision()
+        assert "secret-tenant" not in str(error.value)
+        assert collection.regular_indexes == before
+        assert not collection.dropped_regular
+
+
+async def test_regular_index_inspection_snapshots_nested_partial_filters() -> None:
+    collection = Collection()
+    provider = memory(collection)
+    await provider.create_regular_indexes()
+    values = ["active", "archived"]
+    collection.regular_indexes[1]["partialFilterExpression"] = {"status": {"$in": values}}
+    inspected = await provider.inspect_regular_index("memory_scope_admin")
+    values.clear()
+    assert isinstance(inspected.definition, MongoDBRegularIndexDefinition)
+    assert inspected.definition.partial_filter_expression == {
+        "status": {"$in": ("active", "archived")}
+    }
+    with pytest.raises(MongoDBIndexMismatchError, match="memory_scope_admin"):
+        await provider.ensure_regular_indexes()
+    assert not collection.dropped_regular
+
+
+async def test_memory_regular_index_defaults_and_positional_constructor() -> None:
+    collection = Collection()
+    provider = memory(collection)
+    created = await provider.ensure_regular_indexes()
+    assert created[-1].definition == MongoDBRegularIndexDefinition(
+        "memory_expiration_ttl", (("expires_at", 1),), 0, None, "regular"
+    )
+    collection.regular_indexes[-1].update(unique=False, sparse=False)
+    assert await provider.validate_regular_indexes() == created
+    assert await provider.ensure_regular_indexes() == created
+    assert len(collection.regular_indexes) == 3
+    assert not collection.dropped_regular
+
+
+@pytest.mark.parametrize("code", [85, 86])
+async def test_explicit_and_first_use_regular_index_conflicts_require_migration(code: int) -> None:
+    collection = Collection()
+    store = MongoDBSessionStore(
+        cast(Any, collection),
+        options=MongoDBSessionStoreOptions(tenant_id="tenant", auto_create_indexes=True),
+    )
+    failure = OperationFailure("secret server details", code=code)
+    with patch.object(collection, "create_index", side_effect=failure):
+        with pytest.raises(MongoDBIndexMismatchError) as explicit:
+            await store.ensure_indexes()
+        with pytest.raises(MongoDBIndexMismatchError) as automatic:
+            await store.get("session")
+    for error in (explicit.value, automatic.value):
+        assert error.__cause__ is failure
+        assert "session_store_scope_identity" in str(error)
+        assert "migrate or recreate" in str(error)
+        assert "secret" not in str(error)
+    assert not collection.dropped_regular
+
+
+async def test_regular_index_validation_guidance_across_stores() -> None:
+    collection = Collection()
+    stores = (
+        MongoDBHistoryProvider(
+            cast(Any, collection),
+            options=MongoDBHistoryProviderOptions(tenant_id="tenant", session_id="session"),
+        ),
+        MongoDBSessionStore(
+            cast(Any, collection), options=MongoDBSessionStoreOptions(tenant_id="tenant")
+        ),
+        MongoDBCheckpointStorage(
+            cast(Any, collection),
+            options=MongoDBCheckpointStorageOptions(
+                tenant_id="tenant", workflow_name="workflow", session_id="session"
+            ),
+        ),
+    )
+    for store in stores:
+        names = await store.ensure_indexes()
+        await store.validate_indexes()
+        index = next(item for item in collection.regular_indexes if item["name"] == names[0])
+        index["sparse"] = True
+        with pytest.raises(MongoDBIndexMismatchError, match="migrate or recreate") as error:
+            await store.validate_indexes()
+        assert names[0] in str(error.value)
+        assert "ensure_indexes()" not in str(error.value)
+
+
 async def test_rag_context_facade_manages_vector_and_search_indexes_independently() -> None:
     collection = Collection()
     provider = rag(collection)

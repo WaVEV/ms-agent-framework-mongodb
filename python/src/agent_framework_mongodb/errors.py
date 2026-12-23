@@ -1,5 +1,9 @@
 """Stable public error categories for MongoDB integrations."""
 
+from __future__ import annotations
+
+from typing import Self
+
 
 class MongoDBIntegrationError(Exception):
     """Base exception for errors raised by this integration."""
@@ -47,6 +51,14 @@ class MongoDBIndexMissingError(MongoDBIndexError):
 
 class MongoDBIndexMismatchError(MongoDBIndexError):
     """Raised when an index definition is incompatible."""
+
+    @classmethod
+    def for_regular_index(cls, detail: str) -> Self:
+        """Include recovery guidance specific to regular MongoDB indexes."""
+        return cls(
+            f"{detail}. Explicitly migrate or recreate the index. "
+            "Provisioning only creates missing indexes."
+        )
 
 
 class MongoDBIndexNotReadyError(MongoDBIndexError):

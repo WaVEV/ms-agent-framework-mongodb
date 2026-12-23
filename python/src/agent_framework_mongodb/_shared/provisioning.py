@@ -24,6 +24,7 @@ from .error_handling import (
     OperationKind,
     translate_index_error,
     translate_pymongo_error,
+    translate_regular_index_creation_error,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,5 +110,5 @@ async def ensure_regular_indexes(
         try:
             names.append(await collection.create_index(keys, **options))
         except PyMongoError as exc:
-            raise translate_index_error(exc, f"create regular index '{options['name']}'") from exc
+            raise translate_regular_index_creation_error(exc, options["name"]) from exc
     return tuple(names)

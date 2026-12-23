@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import TypeAlias
+from types import MappingProxyType
+from typing import TypeAlias, cast
 
 
 # Keep the public enum's existing string representation.
@@ -67,6 +69,29 @@ class MongoDBRegularIndexDefinition:
     expire_after_seconds: int | None = None
     collation: tuple[tuple[str, object], ...] | None = None
     index_type: str = "regular"
+    unique: bool = False
+    sparse: bool = False
+    partial_filter_expression: Mapping[str, object] | None = field(
+        default=None, repr=False, hash=False
+    )
+
+    def __post_init__(self) -> None:
+        if self.partial_filter_expression is not None:
+            object.__setattr__(
+                self, "partial_filter_expression", _freeze_filter(self.partial_filter_expression)
+            )
+
+
+def _freeze_filter(value: object) -> object:
+    """Snapshot nested filter documents and arrays without exposing mutable driver data."""
+    if isinstance(value, Mapping):
+        document = cast(Mapping[str, object], value)
+        return MappingProxyType({key: _freeze_filter(item) for key, item in document.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(
+            _freeze_filter(item) for item in cast(tuple[object, ...] | list[object], value)
+        )
+    return value
 
 
 MongoDBIndexDefinition: TypeAlias = (

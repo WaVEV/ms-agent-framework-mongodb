@@ -38,7 +38,11 @@ from pymongo.errors import (
 
 from .._shared.client import MongoClientHandle
 from .._shared.document_size import validate_document_size_before_sequence
-from .._shared.error_handling import OperationKind, translate_index_error, translate_pymongo_error
+from .._shared.error_handling import (
+    OperationKind,
+    translate_index_error,
+    translate_pymongo_error,
+)
 from .._shared.observability import instrument
 from .._shared.provisioning import IndexSetup, ensure_regular_indexes
 from ..errors import (
@@ -677,12 +681,13 @@ class MongoDBCheckpointStorage(CheckpointStorage):
             if (
                 _index_keys(index) != keys
                 or bool(index.get("unique", False)) is not unique
+                or index.get("sparse", False)
                 or index.get("partialFilterExpression") != expected_partial
                 or (expire_after is None and not _has_simple_collation(index))
                 or (expire_after is not None and index.get("expireAfterSeconds") != expire_after)
             ):
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{name}' is incompatible; recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' is incompatible"
                 )
 
     async def close(self) -> None:

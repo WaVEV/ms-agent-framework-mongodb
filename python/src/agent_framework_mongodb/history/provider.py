@@ -24,7 +24,11 @@ from pymongo.errors import (
 
 from .._shared.client import MongoClientHandle
 from .._shared.document_size import MAX_BSON_DOCUMENT_SIZE, validate_document_size_before_sequence
-from .._shared.error_handling import OperationKind, translate_index_error, translate_pymongo_error
+from .._shared.error_handling import (
+    OperationKind,
+    translate_index_error,
+    translate_pymongo_error,
+)
 from .._shared.observability import instrument
 from .._shared.provisioning import IndexSetup, ensure_regular_indexes
 from ..errors import (
@@ -705,24 +709,24 @@ class MongoDBHistoryProvider(HistoryProvider):
                     f"Regular index '{name}' does not exist; create it explicitly."
                 )
             if _index_keys(index) != expected["keys"]:
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{name}' has incompatible keys or key order; "
-                    "recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' has incompatible keys or key order"
                 )
-            if index.get("unique") is not expected["unique"]:
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{name}' has an incompatible unique flag; "
-                    "recreate it with ensure_indexes()."
+            if index.get("sparse", False):
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' must not be sparse"
+                )
+            if index.get("unique", False) is not expected["unique"]:
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' has an incompatible unique flag"
                 )
             if index.get("partialFilterExpression") != expected["partial"]:
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{name}' has an incompatible "
-                    "partialFilterExpression; recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' has an incompatible partialFilterExpression"
                 )
             if not _has_simple_collation(index):
-                raise MongoDBIndexMismatchError(
-                    f"Regular index '{name}' must use simple binary collation; "
-                    "recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    f"Regular index '{name}' must use simple binary collation"
                 )
         if self.options.retention is not None:
             ttl = by_name.get("history_expiration_ttl")
@@ -731,24 +735,26 @@ class MongoDBHistoryProvider(HistoryProvider):
                     "Regular index 'history_expiration_ttl' does not exist; create it explicitly."
                 )
             if _index_keys(ttl) != (("expires_at", 1),):
-                raise MongoDBIndexMismatchError(
-                    "Regular index 'history_expiration_ttl' has incompatible keys or key order; "
-                    "recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    "Regular index 'history_expiration_ttl' has incompatible keys or key order"
+                )
+            if ttl.get("sparse", False):
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    "Regular index 'history_expiration_ttl' must not be sparse"
                 )
             if ttl.get("unique", False) is not False:
-                raise MongoDBIndexMismatchError(
-                    "Regular index 'history_expiration_ttl' must not be unique; "
-                    "recreate it with ensure_indexes()."
+                raise MongoDBIndexMismatchError.for_regular_index(
+                    "Regular index 'history_expiration_ttl' must not be unique"
                 )
             if ttl.get("partialFilterExpression") != partial:
-                raise MongoDBIndexMismatchError(
+                raise MongoDBIndexMismatchError.for_regular_index(
                     "Regular index 'history_expiration_ttl' has an incompatible "
-                    "partialFilterExpression; recreate it with ensure_indexes()."
+                    "partialFilterExpression"
                 )
             if ttl.get("expireAfterSeconds") != 0:
-                raise MongoDBIndexMismatchError(
+                raise MongoDBIndexMismatchError.for_regular_index(
                     "Regular index 'history_expiration_ttl' has an incompatible "
-                    "expireAfterSeconds value; recreate it with ensure_indexes()."
+                    "expireAfterSeconds value"
                 )
         legacy_scope = by_name.get(_LEGACY_SCOPE_INDEX_NAME)
         if legacy_scope is None:
@@ -757,13 +763,14 @@ class MongoDBHistoryProvider(HistoryProvider):
             )
         if (
             _index_keys(legacy_scope) != _LEGACY_SCOPE_INDEX_KEYS
+            or legacy_scope.get("sparse", False)
             or legacy_scope.get("unique", False) is not False
             or legacy_scope.get("partialFilterExpression")
             != {"_kind": "message", "schema_version": 1}
         ):
-            raise MongoDBIndexMismatchError(
+            raise MongoDBIndexMismatchError.for_regular_index(
                 f"Regular index '{_LEGACY_SCOPE_INDEX_NAME}' has incompatible keys, uniqueness, "
-                "or partialFilterExpression; recreate it with ensure_indexes()."
+                "sparse flag, or partialFilterExpression"
             )
         reservation_ttl = by_name.get("history_reservation_ttl")
         if reservation_ttl is None:
@@ -776,14 +783,14 @@ class MongoDBHistoryProvider(HistoryProvider):
         }
         if (
             _index_keys(reservation_ttl) != (("expires_at", 1),)
+            or reservation_ttl.get("sparse", False)
             or reservation_ttl.get("unique", False) is not False
             or reservation_ttl.get("partialFilterExpression") != reservation_partial
             or reservation_ttl.get("expireAfterSeconds") != 0
         ):
-            raise MongoDBIndexMismatchError(
+            raise MongoDBIndexMismatchError.for_regular_index(
                 "Regular index 'history_reservation_ttl' has incompatible keys, uniqueness, "
-                "partialFilterExpression, or expireAfterSeconds; recreate it with "
-                "ensure_indexes()."
+                "sparse flag, partialFilterExpression, or expireAfterSeconds"
             )
 
     async def close(self) -> None:
