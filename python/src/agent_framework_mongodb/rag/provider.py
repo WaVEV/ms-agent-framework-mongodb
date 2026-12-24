@@ -307,17 +307,27 @@ class MongoDBRAGProvider:
                 {"$set": score_fields},
                 {"$match": {"_ragScore": {"$gt": 0}}},
                 {"$sort": {"_ragScore": -1, self.options.id_field: 1}},
-                {
-                    "$group": {
-                        "_id": f"${self.options.id_field}",
-                        "_ragDocument": {"$first": "$$ROOT"},
-                        "_ragScore": {"$first": "$_ragScore"},
-                    }
-                },
-                {"$replaceWith": {"$mergeObjects": ["$_ragDocument", {"_ragScore": "$_ragScore"}]}},
-                {"$sort": {"_ragScore": -1, self.options.id_field: 1}},
-                {"$limit": retrieval_limit},
             ]
+            # $rankFusion already deduplicates by _id across the input pipelines.
+            if self.options.id_field != "_id":
+                hybrid_pipeline.extend(
+                    [
+                        {
+                            "$group": {
+                                "_id": f"${self.options.id_field}",
+                                "_ragDocument": {"$first": "$$ROOT"},
+                                "_ragScore": {"$first": "$_ragScore"},
+                            }
+                        },
+                        {
+                            "$replaceWith": {
+                                "$mergeObjects": ["$_ragDocument", {"_ragScore": "$_ragScore"}]
+                            }
+                        },
+                        {"$sort": {"_ragScore": -1, self.options.id_field: 1}},
+                    ]
+                )
+            hybrid_pipeline.append({"$limit": retrieval_limit})
             return await self._retrieve(
                 self.collection, hybrid_pipeline, query, top_k, retrieval_limit
             )
@@ -663,8 +673,7 @@ class MongoDBRAGProvider:
             supported=True,
             detected_values=detected,
         )
-        if self.options.automated_embedding_model is not None:
-            self._capability_cache = (now + self.capability_cache_ttl, result, None)
+        self._capability_cache = (now + self.capability_cache_ttl, result, None)
         return result
 
     async def _hydrate_parents(
@@ -716,7 +725,7 @@ class MongoDBRAGProvider:
 
         hydrated: list[tuple[float, int, Mapping[str, Any], object, str]] = []
         for parent_document in documents:
-            identifier = _path(parent_document, parent.parent_document_id_field)
+            identifier = _result_id(parent_document, parent.parent_document_id_field)
             text = _path(parent_document, parent.parent_text_field)
             if identifier not in scores:
                 continue
@@ -752,12 +761,10 @@ class MongoDBRAGProvider:
         return results
 
     def _map_result(self, document: Mapping[str, Any]) -> MongoDBRAGResult:
-        identifier = _path(document, self.options.id_field)
+        identifier = _result_id(document, self.options.id_field)
         texts = [_path(document, path) for path in self.options.text_fields]
         text_parts = [value for value in texts if isinstance(value, str) and value.strip()]
         score = document.get("_ragScore")
-        if identifier is None:
-            raise MongoDBMappingError("MongoDB RAG result is missing its configured ID field.")
         if not text_parts:
             raise MongoDBMappingError("MongoDB RAG result is missing configured chunk text.")
         if isinstance(score, bool) or not isinstance(score, (int, float)):
@@ -1245,6 +1252,13 @@ class MongoDBRAGContextProvider(ContextProvider):
         traceback: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+def _result_id(document: Mapping[str, Any], path: str) -> object:
+    identifier = _path(document, path)
+    if identifier is None or (isinstance(identifier, str) and not identifier.strip()):
+        raise MongoDBMappingError("MongoDB RAG result has a missing or empty configured ID field.")
+    return identifier
 
 
 def _path(document: Mapping[str, Any], path: str) -> object:

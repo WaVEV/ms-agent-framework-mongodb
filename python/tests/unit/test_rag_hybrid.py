@@ -13,6 +13,7 @@ from agent_framework import (
     Message,
     SessionContext,
 )
+from bson import ObjectId
 from pymongo.errors import OperationFailure
 
 from agent_framework_mongodb import (
@@ -21,6 +22,7 @@ from agent_framework_mongodb import (
     MongoDBCapabilityError,
     MongoDBConfigurationError,
     MongoDBIndexMismatchError,
+    MongoDBMappingError,
     MongoDBRAGContextProvider,
     MongoDBRAGParentOptions,
     MongoDBRAGProvider,
@@ -28,6 +30,7 @@ from agent_framework_mongodb import (
     MongoDBRAGSearchOptions,
     MongoDBRetrievalError,
     MongoDBSearchMode,
+    MongoDBTransientRetrievalError,
 )
 
 
@@ -573,6 +576,9 @@ async def test_automated_hybrid_uses_query_text_in_search_and_capability_probe()
     assert "text" in probe_vector["query"]
     assert "queryVector" not in probe_vector
 
+    await provider.search("second query")
+    assert collection.database.command_calls == ["buildInfo", "hello", explain]
+
 
 @pytest.mark.parametrize("mode", [MongoDBSearchMode.VECTOR_ANN, MongoDBSearchMode.VECTOR_ENN])
 async def test_automated_vector_rag_uses_the_first_text_field(mode: MongoDBSearchMode) -> None:
@@ -909,7 +915,7 @@ async def test_reranked_results_and_citations_use_final_scores(hydrate: bool) ->
         assert properties["score_details"] == result.score_details
 
 
-async def test_hybrid_rechecks_supported_capability_and_preserves_raw_fused_score() -> None:
+async def test_hybrid_caches_supported_capability_and_preserves_raw_fused_score() -> None:
     collection = FakeCollection()
     document = {
         "_id": "physical-1",
@@ -927,22 +933,110 @@ async def test_hybrid_rechecks_supported_capability_and_preserves_raw_fused_scor
     first = await provider.search("first")
     second = await provider.search("second")
 
-    explain_calls = [
-        command
-        for command in collection.database.command_calls
-        if isinstance(command, dict) and "explain" in command
-    ]
-    assert len(explain_calls) == 2
+    build_info, hello, explain = collection.database.command_calls
+    assert (build_info, hello) == ("buildInfo", "hello")
+    assert isinstance(explain, dict) and "explain" in explain
+    assert len(collection.pipelines) == 2
     assert first[0].score == second[0].score == 0.024
     assert first[0].rerank_score is None
     assert first[0].score_details is None
     assert first[0].raw_document is document
 
 
+@pytest.mark.parametrize("automated", [False, True])
+async def test_hybrid_success_cache_expires_and_refreshes(
+    automated: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(
+        "agent_framework_mongodb.rag.provider.time", SimpleNamespace(monotonic=lambda: now)
+    )
+    collection = FakeCollection()
+    provider = MongoDBRAGProvider(
+        hybrid_options(
+            vector_dimensions=None if automated else 3,
+            automated_embedding_model="voyage-4" if automated else None,
+        ),
+        embedding_generator=None if automated else FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+        capability_cache_ttl=10,
+    )
+
+    assert (await provider.validate_capabilities()).supported
+    probe = collection.database.command_calls.copy()
+    assert len(probe) == 3
+    now += 9
+    await provider.validate_capabilities()
+    assert collection.database.command_calls == probe
+    await provider.validate_capabilities(refresh=True)
+    assert collection.database.command_calls == probe * 2
+    now += 9
+    await provider.validate_capabilities()
+    assert collection.database.command_calls == probe * 2
+    now += 1
+    await provider.validate_capabilities()
+    assert collection.database.command_calls == probe * 3
+
+
+async def test_hybrid_default_id_relies_on_rank_fusion_for_deduplication() -> None:
+    collection = FakeCollection()
+    provider = MongoDBRAGProvider(
+        hybrid_options(include_score_details=True, top_k=3),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    await provider.search("query")
+
+    assert collection.pipelines[0][1:] == [
+        {"$set": {"_ragScore": {"$meta": "score"}, "_ragScoreDetails": {"$meta": "scoreDetails"}}},
+        {"$match": {"_ragScore": {"$gt": 0}}},
+        {"$sort": {"_ragScore": -1, "_id": 1}},
+        {"$limit": 3},
+    ]
+
+
+@pytest.mark.parametrize("id_fields", [{}, {"_id": None}, {"_id": ""}, {"_id": " \t\n"}])
+@pytest.mark.parametrize("hydrate", [False, True])
+async def test_invalid_result_id_raises_mapping_error(
+    id_fields: dict[str, object], hydrate: bool
+) -> None:
+    collection = FakeCollection()
+    document = {**id_fields, "content": "Result", "_ragScore": 0.02}
+    if hydrate:
+        child = {"parent_id": id_fields.get("_id") or "parent", "_ragScore": 0.02}
+        collection.aggregate_responses = [[child], [document]]
+    else:
+        collection.documents = [document]
+    provider = MongoDBRAGProvider(
+        hybrid_options(parent=MongoDBRAGParentOptions() if hydrate else None),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(MongoDBMappingError, match="ID field"):
+        await provider.search("query")
+
+
+@pytest.mark.parametrize("identifier", [0, ObjectId()])
+async def test_non_string_result_id_is_preserved(identifier: object) -> None:
+    collection = FakeCollection()
+    collection.documents = [{"_id": identifier, "content": "Result", "_ragScore": 0.02}]
+    provider = MongoDBRAGProvider(
+        hybrid_options(),
+        embedding_generator=FakeEmbeddingGenerator(),
+        collection=collection,  # type: ignore[arg-type]
+    )
+
+    results = await provider.search("query")
+    assert results[0].id == identifier
+
+
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [
         (OperationFailure("unknown probe failure", code=8), MongoDBRetrievalError),
+        (OperationFailure("server shutting down", code=91), MongoDBTransientRetrievalError),
         (OperationFailure("$rankFusion not supported", code=9), MongoDBConfigurationError),
     ],
 )

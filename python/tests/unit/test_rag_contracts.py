@@ -354,7 +354,9 @@ def test_result_converts_to_framework_citation_without_losing_raw_result() -> No
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
+        ({"id": None}, "id"),
         ({"id": ""}, "id"),
+        ({"id": " \t"}, "id"),
         ({"text": ""}, "text"),
         ({"score": float("inf")}, "score"),
         ({"metadata": []}, "metadata"),

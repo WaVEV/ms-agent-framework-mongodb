@@ -478,7 +478,14 @@ or cleanup.
 
 Hybrid RAG combines ANN and full-text input rankings with MongoDB's native
 `$rankFusion` reciprocal-rank fusion. Both branches independently apply the
-complete typed authorization filter before their candidate limits.
+complete typed authorization filter before their candidate limits. MongoDB
+deduplicates results by `_id`. With a custom `id_field`, the provider also
+keeps only the highest-scoring document for each logical ID.
+
+For both client-generated and Atlas Automated Embedding queries, the provider
+caches successful hybrid capability checks and confirmed unsupported results
+for `capability_cache_ttl` seconds (default 300). Call
+`await provider.validate_capabilities(refresh=True)` to recheck immediately.
 
 Each branch returns up to 50 documents by default. This limit grows to cover
 a larger `top_k` or reranking pool. A smaller explicit `num_candidates` caps
